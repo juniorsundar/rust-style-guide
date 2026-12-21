@@ -59,11 +59,11 @@ When defining a custom `Result<T>` alias, keep `std::result::Result<T, E>` expli
 
 ## Panic policy
 
-Production panic bans are enforced deterministically by [workspace-lints.toml](workspace-lints.toml) (`unwrap_used`, `panic`, `todo`, `unimplemented`, `get_unwrap`, `indexing_slicing`, `exit`) while [clippy.toml](clippy.toml) automatically exempts `#[cfg(test)]` code.
+Production panic bans are enforced by [workspace-lints.toml](workspace-lints.toml) (`unwrap_used`, `panic`, `todo`, `unimplemented`, `unreachable`, `get_unwrap`, `unwrap_in_result`), while [clippy.toml](clippy.toml) exempts `#[cfg(test)]` and `tests/` from `unwrap_used`, `expect_used`, and `panic`.
 
-- **MUST NOT** call `.unwrap()`, `panic!()`, `todo!()`, or `unimplemented!()` in production code.
+- **MUST NOT** call `.unwrap()`, `panic!()`, `todo!()`, `unimplemented!()`, or `unreachable!()` in production code.
 - **SHOULD** propagate fallible operations with `?`, `.ok_or(...)`, or pattern matching.
-- **MAY** call `.expect("reason")` only when an invariant makes failure impossible. The message should state why the invariant holds (for example `.expect("regex literal is verified at compile time")`), describing the guarantee that failed.
-- **SHOULD** use `.get(index)` for dynamic indexing when bounds are not statically guaranteed.
+- **MAY** call `.expect("reason")` as the sanctioned escape hatch when an invariant makes failure impossible. State the guarantee in the message (for example `.expect("regex literal is verified at compile time")`). Projects that want to ban `.expect()` in production libraries can opt into `clippy::expect_used = "deny"` locally.
+- **SHOULD** use `.get(index)` for dynamic indexing when bounds are not guaranteed. (`indexing_slicing` is left off by default because it fires on static literal indices like `slice[0]`, and high-assurance crates can opt in locally.)
 
-In `#[cfg(test)]` code, `.unwrap()` and `.expect(...)` are permitted by [clippy.toml](clippy.toml), though returning `Result<(), Box<dyn std::error::Error>>` from a test often produces cleaner failures with `?`.
+Note that `clippy::unreachable` has no test exemption in Clippy. Inside tests, use `panic!("...")` or `assert!` when a branch should fail the test. Returning `Result<(), Box<dyn std::error::Error>>` from fallible tests often produces cleaner failures with `?`.

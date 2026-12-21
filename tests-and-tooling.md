@@ -26,7 +26,7 @@ mod tests {
 }
 ```
 
-Returning `Result` from fallible tests lets you use `?` and prints the failing error directly.
+Returning `Result` from fallible tests lets you use `?` and prints the failing error directly. Keep helper types inside `#[cfg(test)] mod tests` private or `pub(crate)` because `unreachable_pub` flags `pub` items inside private test modules.
 
 ## Integration tests and compile speed
 
@@ -45,23 +45,22 @@ tests/
 
 ```rust
 // tests/integration/main.rs
-//! Integration tests.
-
 mod billing;
 mod orders;
 mod support;
 ```
 
-Cargo compiles this whole tree into one test binary while still letting you filter individual tests with `cargo test orders::`.
+Mark shared helpers in `tests/integration/support.rs` as `pub(crate)` so `unreachable_pub` does not flag them. Cargo compiles this whole tree into one test binary while still letting you filter individual tests with `cargo test orders::`.
 
-## Deterministic configuration files
+## Machine-checked configuration files
 
 Keep tool-enforceable style checks in config files so CI catches them automatically without human review.
 
 1. Copy [rust-toolchain.toml](rust-toolchain.toml) to pin `rustc`, `rustfmt`, and `clippy` to one release.
-2. Copy [rustfmt.toml](rustfmt.toml) for stable formatting rules (100-column width, Unix line endings, sorted imports and modules, field-init and try shorthands).
-3. Copy [clippy.toml](clippy.toml) for complexity thresholds, disallowed variable names, and automatic test exemptions for `.unwrap()`, `.expect()`, panics, and indexing.
-4. Paste [workspace-lints.toml](workspace-lints.toml) into your root `Cargo.toml` and inherit it in every member crate.
+2. Copy [rustfmt.toml](rustfmt.toml) for Edition 2024 formatting overrides (for Edition 2021 projects, change `style_edition` to `"2021"`).
+3. Copy [clippy.toml](clippy.toml) for tightened line and boolean-parameter bounds, disallowed placeholder local bindings, and automatic test exemptions for `unwrap_used`, `expect_used`, and `panic`.
+4. Paste [workspace-lints.toml](workspace-lints.toml) into your root `Cargo.toml` and opt each ready crate in with `[lints] workspace = true`.
+5. Copy [scripts/check-structure.py](scripts/check-structure.py) into CI to reject banned grab-bag and ticket-numbered filenames in `src/`.
 
 ```toml
 # Member Cargo.toml
@@ -69,10 +68,11 @@ Keep tool-enforceable style checks in config files so CI catches them automatica
 workspace = true
 ```
 
-Note two details when applying [workspace-lints.toml](workspace-lints.toml).
+Keep three details in mind when applying [workspace-lints.toml](workspace-lints.toml).
 
 - Setting `priority = -1` on `all` and `pedantic` lets individual overrides (`module_name_repetitions = "allow"`) win cleanly.
-- Published libraries consumed externally should add `#![warn(missing_docs)]` at the top of `src/lib.rs` so public docs are checked without tripping on test targets during `--all-targets` runs. Internal crates leave `missing_docs`, `missing_errors_doc`, and `missing_panics_doc` off to avoid low-value comment debt.
+- Under `cargo clippy -- -D warnings`, both `warn` and `deny` fail CI. The split stays useful during local development, where `deny` marks hard invariants and `warn` surfaces cleanup items without stopping `cargo clippy`.
+- Published or shared library crates can opt into stricter crate-level lints in `src/lib.rs` (`#![warn(missing_docs, missing_debug_implementations)]` and `#![warn(clippy::print_stdout, clippy::print_stderr)]`) without forcing those checks on binary crates or integration test targets.
 
 When a specific line has a valid reason to bypass a lint, use `#[expect(..., reason = "...")]`. The `allow_attributes` and `allow_attributes_without_reason` lints in [workspace-lints.toml](workspace-lints.toml) enforce this automatically.
 
@@ -86,13 +86,22 @@ let len = payload.len() as u16;
 
 ## CI checks
 
-You **MUST** run formatting, linting, and tests in CI.
+Run formatting, linting, rustdoc lints, tests, and structural checks in CI. `cargo doc` is required to enforce `[workspace.lints.rustdoc]` (`broken_intra_doc_links`), because `cargo clippy` and `cargo test --doc` do not run rustdoc lints.
 
 ```bash
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items
 cargo test --workspace
 cargo test --doc
+python3 scripts/check-structure.py
 ```
 
-When a workspace has optional features, run a check with `--no-default-features` and per-package clippy passes so workspace feature unification does not mask missing dependencies or imports. For larger projects, add `cargo deny check` to catch advisories, disallowed licenses, and duplicate crate versions.
+When a workspace has optional features, add `--no-default-features` and per-package clippy passes so workspace feature unification cannot hide missing dependencies or imports.
+
+```bash
+cargo clippy --workspace --no-default-features -- -D warnings
+cargo clippy -p my-crate --all-targets -- -D warnings
+```
+
+For larger projects, add `cargo deny check` to catch advisories, disallowed licenses, and duplicate crate versions.

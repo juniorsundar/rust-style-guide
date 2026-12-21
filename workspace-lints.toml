@@ -1,14 +1,16 @@
-# Copy these sections into your root Cargo.toml and add `[lints] workspace = true`
-# in each member crate. Verified on rustc 1.100.1 and clippy 0.1.100.
+# Copy these tables into your root Cargo.toml and add `[lints] workspace = true`
+# in each member crate you want checked. Verified on rustc 1.100.1 and clippy 0.1.100.
 #
-# For published library crates consumed externally, opt into `#![warn(missing_docs)]`
-# (and optionally `clippy::missing_errors_doc` / `clippy::missing_panics_doc`) in `src/lib.rs`.
-# Internal crates leave those off so teams and agents do not add low-value comment debt.
+# Under `cargo clippy -- -D warnings`, both `warn` and `deny` fail CI. Use `deny`
+# for hard invariants (even in local `cargo clippy`) and `warn` for cleanup lints.
+#
+# Optional library-crate lints (add in `src/lib.rs` of published or shared libraries):
+#   #![warn(missing_docs, missing_debug_implementations)]
+#   #![warn(clippy::print_stdout, clippy::print_stderr)]
 
 [workspace.lints.rust]
 unsafe_code = "deny"
 unreachable_pub = "warn"
-missing_debug_implementations = "warn"
 redundant_imports = "warn"
 unused_qualifications = "warn"
 unused_macro_rules = "warn"
@@ -24,21 +26,23 @@ private_intra_doc_links = "warn"
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 
-# Allow idiomatic patterns and avoid forcing low-value boilerplate docs on internal crates
+# Relax noisy pedantic lints that clash with domain naming or anti-debt doc rules
 module_name_repetitions = "allow"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
+doc_markdown = "allow"
+must_use_candidate = "allow"
 
-# Production panic and debug bans (tests exempted via clippy.toml)
+# Production panic and debug bans (unwrap/panic exempted in tests via clippy.toml;
+# note that `unreachable` has no test exemption, so use `panic!` or `assert!` in tests)
 unwrap_used = "deny"
 panic = "deny"
 todo = "deny"
 unimplemented = "deny"
+unreachable = "deny"
 dbg_macro = "deny"
-indexing_slicing = "warn"
-exit = "warn"
-unwrap_in_result = "warn"
 get_unwrap = "deny"
+unwrap_in_result = "warn"
 
 # Imports and manifest hygiene
 wildcard_imports = "deny"
@@ -46,12 +50,10 @@ wildcard_dependencies = "deny"
 negative_feature_names = "deny"
 redundant_feature_names = "warn"
 
-# Code shape, cloning, and allocations
+# Code shape and allocations
 cognitive_complexity = "warn"
 too_many_lines = "warn"
-clone_on_ref_ptr = "warn"
 large_futures = "warn"
-str_to_string = "warn"
 verbose_file_reads = "warn"
 rc_buffer = "warn"
 mem_forget = "warn"
@@ -62,10 +64,10 @@ await_holding_refcell_ref = "deny"
 mutex_atomic = "warn"
 rc_mutex = "warn"
 
-# Unsafe hygiene (for crates that locally allow unsafe_code)
+# Unsafe hygiene (applies inside crates or blocks that locally expect/allow unsafe_code)
 undocumented_unsafe_blocks = "deny"
 multiple_unsafe_ops_per_block = "deny"
 
-# Lint suppression discipline
+# Lint suppression hygiene
 allow_attributes = "warn"
 allow_attributes_without_reason = "warn"

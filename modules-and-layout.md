@@ -27,6 +27,8 @@ This layout lets integration tests in `tests/` import your crate directly and ke
 
 You **SHOULD** group modules by product domain (`orders`, `billing`, `auth`). Avoid grouping by technical layers like `models`, `controllers`, and `handlers`. Domain grouping keeps related types, validation, and workflows close together, so a reader looking for order logic opens one folder.
 
+Before creating a new file, check whether an existing domain module already owns the concept. Extend that module when it fits, avoiding parallel duplicate modules (for example creating `pricing.rs` alongside an existing `discounts.rs`).
+
 Keep directory nesting to 2 or 3 levels from `src/`. Avoid folders that hold only a single file.
 
 ```text
@@ -53,7 +55,6 @@ A concept often includes a main type plus its tightly related helper types and e
 
 ```rust
 // src/orders.rs
-// Good: one cohesive concept stays in one module, sharing private fields cleanly.
 pub struct Order {
     id: OrderId,
     lines: Vec<OrderLine>,
@@ -72,9 +73,11 @@ pub enum OrderError {
 }
 ```
 
-Avoid splitting tiny helper types into 15-line sibling files like `order_id.rs` and `order_error.rs`. Over-splitting forces readers to open five files to understand one feature, widens field visibility across module boundaries, and triggers `clippy::module_name_repetitions` under pedantic lints.
+Avoid splitting tiny helper types into 15-line sibling files like `order_id.rs` and `order_error.rs`. Over-splitting forces readers to open five files to understand one feature and widens field visibility across module boundaries.
 
 Role-named files (`dispatch.rs`, `config.rs`, `metrics.rs`) are fine when a module groups functions or glue around a clear responsibility with no single dominant type.
+
+Run [scripts/check-structure.py](scripts/check-structure.py) in CI to reject grab-bag and ticket-numbered filenames in `src/`.
 
 ## Parent module files
 
@@ -94,7 +97,7 @@ pub use ledger::Ledger;
 You **SHOULD** keep items private by default and widen visibility step by step.
 
 - Private (default) for helpers used inside one module.
-- `pub(crate)` for internal types shared across modules in the same crate.
+- `pub(crate)` for internal types shared across modules in the same crate, and for shared helpers inside `#[cfg(test)]` modules or `tests/integration/support.rs` (since `unreachable_pub` flags unused `pub` items inside private or test modules).
 - `pub` for items intentionally exposed outside the crate.
 
 How you expose `pub` items depends on whether the crate is a library or an application.

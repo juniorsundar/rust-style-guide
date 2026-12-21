@@ -5,6 +5,13 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   validate:
     runs-on: ubuntu-latest
@@ -13,23 +20,46 @@ jobs:
 
       - name: Activate pinned toolchain from rust-toolchain.toml
         run: |
-          rustup show active-toolchain
           rustc --version
           cargo --version
           rustfmt --version
           cargo clippy --version
+          rustup show active-toolchain
 
-      - name: Verify README lists pinned toolchain channel
+      - name: Cache verify Cargo build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            verify/target
+          key: ${{ runner.os }}-verify-${{ hashFiles('rust-toolchain.toml', 'verify/Cargo.toml', 'verify/crates/**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-verify-
+
+      - name: Verify README version table matches active toolchain
         run: |
           python3 - <<'EOF'
-          import re
+          import re, subprocess
+
           toolchain = open("rust-toolchain.toml").read()
           m = re.search(r'channel\s*=\s*"([^"]+)"', toolchain)
           assert m, "channel missing in rust-toolchain.toml"
           channel = m.group(1)
+
+          rustc_ver = subprocess.check_output(["rustc", "--version"], text=True).split()[1]
+          cargo_ver = subprocess.check_output(["cargo", "--version"], text=True).split()[1]
+          rustfmt_ver = subprocess.check_output(["rustfmt", "--version"], text=True).split()[1]
+          clippy_ver = subprocess.check_output(["cargo", "clippy", "--version"], text=True).split()[1]
+
           readme = open("README.md").read()
-          assert channel in readme, f"README.md does not mention pinned channel {channel}"
-          print(f"README.md matches rust-toolchain.toml channel {channel}")
+          for label, ver in [
+              ("Toolchain channel", channel),
+              ("rustc", rustc_ver),
+              ("cargo", cargo_ver),
+              ("rustfmt", rustfmt_ver),
+              ("clippy", clippy_ver),
+          ]:
+              assert f"`{ver}`" in readme, f"README.md missing `{ver}` for {label}"
+          print(f"README.md matches active toolchain ({rustc_ver}, rustfmt {rustfmt_ver}, clippy {clippy_ver})")
           EOF
 
       - name: Verify workspace-lints.toml matches verify/Cargo.toml
@@ -60,26 +90,43 @@ jobs:
           fi
 
       - name: Validate clippy.toml and workspace-lints.toml
-        env:
-          CLIPPY_CONF_DIR: ${{ github.workspace }}
         run: cargo clippy --manifest-path verify/Cargo.toml --workspace --all-targets -- -D warnings
+
+      - name: Validate rustdoc lints
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --manifest-path verify/Cargo.toml --workspace --no-deps --document-private-items
 
       - name: Run sample unit, integration, and doc tests
         run: |
           cargo test --manifest-path verify/Cargo.toml --workspace
           cargo test --manifest-path verify/Cargo.toml --doc
 
+      - name: Run structural checks and negative lint tests
+        run: |
+          python3 scripts/check-structure.py verify/crates
+          python3 scripts/verify-negative.py
+
       - name: Verify internal markdown links
         run: |
           python3 - <<'EOF'
-          import glob, os, re
-          files = {os.path.basename(p) for p in glob.glob("*.md")}
-          for path in sorted(glob.glob("*.md")):
-              text = open(path).read()
-              for m in re.finditer(r'\[[^\]]+\]\(([^)#]+)', text):
-                  target = m.group(1)
-                  if target.startswith("http"):
+          import os, pathlib, re
+
+          for path in sorted(pathlib.Path(".").rglob("*.md")):
+              if "target" in path.parts or ".git" in path.parts:
+                  continue
+              in_fence = False
+              for lineno, line in enumerate(path.read_text().splitlines(), 1):
+                  if line.startswith("```"):
+                      in_fence = not in_fence
                       continue
-                  assert os.path.exists(target), f"Broken link in {path}: {target}"
+                  if in_fence:
+                      continue
+                  for m in re.finditer(r'\[[^\]]+\]\(([^)#]+)', line):
+                      target = m.group(1)
+                      if target.startswith("http"):
+                          continue
+                      resolved = (path.parent / target).resolve()
+                      assert resolved.exists(), f"Broken link in {path}:{lineno}: {target}"
           print("All local markdown links resolve.")
           EOF
