@@ -1,0 +1,85 @@
+name: Validate style guide
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Activate pinned toolchain from rust-toolchain.toml
+        run: |
+          rustup show active-toolchain
+          rustc --version
+          cargo --version
+          rustfmt --version
+          cargo clippy --version
+
+      - name: Verify README lists pinned toolchain channel
+        run: |
+          python3 - <<'EOF'
+          import re
+          toolchain = open("rust-toolchain.toml").read()
+          m = re.search(r'channel\s*=\s*"([^"]+)"', toolchain)
+          assert m, "channel missing in rust-toolchain.toml"
+          channel = m.group(1)
+          readme = open("README.md").read()
+          assert channel in readme, f"README.md does not mention pinned channel {channel}"
+          print(f"README.md matches rust-toolchain.toml channel {channel}")
+          EOF
+
+      - name: Verify workspace-lints.toml matches verify/Cargo.toml
+        run: |
+          python3 - <<'EOF'
+          def strip_header(text):
+              lines = text.splitlines()
+              i = 0
+              while i < len(lines) and (lines[i].startswith("#") or lines[i].strip() == ""):
+                  i += 1
+              return "\n".join(lines[i:]).strip()
+
+          template = strip_header(open("workspace-lints.toml").read())
+          verify = open("verify/Cargo.toml").read()
+          idx = verify.index("[workspace.lints.rust]")
+          actual = verify[idx:].strip()
+          assert template == actual, "workspace-lints.toml and verify/Cargo.toml lints differ"
+          print("workspace-lints.toml matches verify/Cargo.toml")
+          EOF
+
+      - name: Validate rustfmt.toml without unstable or unknown option warnings
+        run: |
+          stderr=$(cargo fmt --manifest-path verify/Cargo.toml --all -- --check --config-path "$PWD/rustfmt.toml" 2>&1 >/dev/null)
+          if [ -n "$stderr" ]; then
+            echo "rustfmt emitted warnings or errors:"
+            echo "$stderr"
+            exit 1
+          fi
+
+      - name: Validate clippy.toml and workspace-lints.toml
+        env:
+          CLIPPY_CONF_DIR: ${{ github.workspace }}
+        run: cargo clippy --manifest-path verify/Cargo.toml --workspace --all-targets -- -D warnings
+
+      - name: Run sample unit, integration, and doc tests
+        run: |
+          cargo test --manifest-path verify/Cargo.toml --workspace
+          cargo test --manifest-path verify/Cargo.toml --doc
+
+      - name: Verify internal markdown links
+        run: |
+          python3 - <<'EOF'
+          import glob, os, re
+          files = {os.path.basename(p) for p in glob.glob("*.md")}
+          for path in sorted(glob.glob("*.md")):
+              text = open(path).read()
+              for m in re.finditer(r'\[[^\]]+\]\(([^)#]+)', text):
+                  target = m.group(1)
+                  if target.startswith("http"):
+                      continue
+                  assert os.path.exists(target), f"Broken link in {path}: {target}"
+          print("All local markdown links resolve.")
+          EOF

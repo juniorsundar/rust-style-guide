@@ -1,0 +1,30 @@
+# Stable Clippy configuration for clippy 0.1.100 (Rust 1.100.1).
+# Pair this file with workspace-lints.toml in your root Cargo.toml.
+
+# Public API and MSRV hygiene
+avoid-breaking-exported-api = true
+check-incompatible-msrv-in-tests = false
+
+# Function, type, and error complexity bounds
+cognitive-complexity-threshold = 25
+too-many-lines-threshold = 80
+too-many-arguments-threshold = 7
+max-fn-params-bools = 2
+max-struct-bools = 3
+max-trait-bounds = 3
+enum-variant-size-threshold = 200
+large-error-threshold = 128
+type-complexity-threshold = 250
+
+# Module, import, and naming hygiene
+allow-private-module-inception = false
+warn-on-all-wildcard-imports = false
+disallowed-names = ["..", "misc", "temp", "tmp"]
+
+# Exempt tests from production panic and indexing bans, while keeping dbg! banned
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-print-in-tests = true
+allow-dbg-in-tests = false
