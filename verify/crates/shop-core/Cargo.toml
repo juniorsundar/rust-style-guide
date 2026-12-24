@@ -2,6 +2,7 @@
 name = "shop-core"
 version.workspace = true
 edition.workspace = true
+publish = false
 
 [package.metadata.rust-style-guide]
 profiles = ["library"]

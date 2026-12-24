@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Activate pinned toolchain from rust-toolchain.toml
+      - name: Activate pinned toolchain
         run: |
           rustc --version
           cargo --version
@@ -26,80 +26,17 @@ jobs:
           cargo clippy --version
           rustup show active-toolchain
 
-      - name: Cache verify Cargo build artifacts
-        uses: actions/cache@v4
-        with:
-          path: |
-            verify/target
-          key: ${{ runner.os }}-verify-${{ hashFiles('rust-toolchain.toml', 'verify/Cargo.toml', 'verify/crates/**/Cargo.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-verify-
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
 
-      - name: Verify workspace-lints.toml matches verify/Cargo.toml
-        run: |
-          python3 - <<'EOF'
-          def strip_header(text):
-              lines = text.splitlines()
-              i = 0
-              while i < len(lines) and (lines[i].startswith("#") or lines[i].strip() == ""):
-                  i += 1
-              return "\n".join(lines[i:]).strip()
+      - name: Dogfood cargo-rsg check on root
+        run: cargo run --locked -- check --ci
 
-          template = strip_header(open("workspace-lints.toml").read())
-          verify = open("verify/Cargo.toml").read()
-          idx = verify.index("[workspace.lints.rust]")
-          actual = verify[idx:].strip()
-          assert template == actual, "workspace-lints.toml and verify/Cargo.toml lints differ"
-          print("workspace-lints.toml matches verify/Cargo.toml")
-          EOF
+      - name: Run offline workspace tests
+        run: cargo test --workspace --locked
 
-      - name: Validate rustfmt.toml without unstable or unknown option warnings
-        run: |
-          stderr=$(cargo fmt --manifest-path verify/Cargo.toml --all -- --check --config-path "$PWD/rustfmt.toml" 2>&1 >/dev/null)
-          if [ -n "$stderr" ]; then
-            echo "rustfmt emitted warnings or errors:"
-            echo "$stderr"
-            exit 1
-          fi
-
-      - name: Validate clippy.toml and workspace-lints.toml
-        run: cargo clippy --manifest-path verify/Cargo.toml --workspace --all-targets -- -D warnings
-
-      - name: Validate rustdoc lints
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: cargo doc --manifest-path verify/Cargo.toml --workspace --no-deps --document-private-items
-
-      - name: Run sample unit, integration, and doc tests
-        run: |
-          cargo test --manifest-path verify/Cargo.toml --workspace
-          cargo test --manifest-path verify/Cargo.toml --doc
-
-      - name: Run structural checks and negative lint tests
-        run: |
-          python3 scripts/check-structure.py verify/crates
-          python3 scripts/verify-negative.py
-
-      - name: Verify internal markdown links
-        run: |
-          python3 - <<'EOF'
-          import os, pathlib, re
-
-          for path in sorted(pathlib.Path(".").rglob("*.md")):
-              if "target" in path.parts or ".git" in path.parts:
-                  continue
-              in_fence = False
-              for lineno, line in enumerate(path.read_text().splitlines(), 1):
-                  if line.startswith("```"):
-                      in_fence = not in_fence
-                      continue
-                  if in_fence:
-                      continue
-                  for m in re.finditer(r'\[[^\]]+\]\(([^)#]+)', line):
-                      target = m.group(1)
-                      if target.startswith("http"):
-                          continue
-                      resolved = (path.parent / target).resolve()
-                      assert resolved.exists(), f"Broken link in {path}:{lineno}: {target}"
-          print("All local markdown links resolve.")
-          EOF
+  showcase:
+    uses: ./.github/workflows/check.yml
+    with:
+      working-directory: verify
+      build-local: true

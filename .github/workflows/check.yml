@@ -1,0 +1,183 @@
+name: Reusable style guide check
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: Directory containing the target Cargo workspace or crate
+        type: string
+        default: "."
+        required: false
+      runs-on:
+        description: GitHub Actions runner label
+        type: string
+        default: "ubuntu-latest"
+        required: false
+      rust-cache:
+        description: Enable Cargo build caching
+        type: boolean
+        default: true
+        required: false
+      cargo-deny:
+        description: Install and run cargo-deny (auto, true, or false)
+        type: string
+        default: "auto"
+        required: false
+      cargo-semver-checks:
+        description: Install and run cargo-semver-checks
+        type: boolean
+        default: false
+        required: false
+      cargo-machete:
+        description: Install and run cargo-machete
+        type: boolean
+        default: false
+        required: false
+      build-local:
+        description: Build cargo-rsg from the checked out repository for self testing
+        type: boolean
+        default: false
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ${{ inputs.runs-on }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Activate pinned toolchain
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          rustc --version
+          cargo --version
+          rustfmt --version
+          cargo clippy --version
+          rustup show active-toolchain
+
+      - name: Cache Cargo artifacts
+        if: inputs.rust-cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ inputs.working-directory }}
+
+      - name: Build local cargo-rsg
+        if: inputs.build-local
+        run: |
+          cargo build --release --locked --bin cargo-rsg
+          echo "${GITHUB_WORKSPACE}/target/release" >> "${GITHUB_PATH}"
+
+      - name: Download and verify cargo-rsg release
+        if: ${{ !inputs.build-local }}
+        env:
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+          WORK_DIR: ${{ inputs.working-directory }}
+          RUNNER_OS_NAME: ${{ runner.os }}
+          RUNNER_ARCH_NAME: ${{ runner.arch }}
+        run: |
+          set -euo pipefail
+
+          tag=""
+          if [[ "${WORKFLOW_REF}" =~ @refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+.*)$ ]]; then
+            tag="${BASH_REMATCH[1]}"
+          else
+            manifest="${WORK_DIR}/Cargo.toml"
+            version="$(awk '
+              /^\[(workspace|package)\.metadata\.rust-style-guide\]/ { in_section = 1; next }
+              /^\[/ { in_section = 0 }
+              in_section && /^[[:space:]]*version[[:space:]]*=/ {
+                gsub(/.*=[[:space:]]*"/, "")
+                gsub(/".*/, "")
+                print
+                exit
+              }
+            ' "${manifest}")"
+            if [[ -z "${version}" ]]; then
+              echo "Could not resolve cargo-rsg version from workflow_ref or ${manifest}" >&2
+              exit 1
+            fi
+            tag="v${version}"
+          fi
+
+          case "${RUNNER_OS_NAME}:${RUNNER_ARCH_NAME}" in
+            Linux:X64)
+              target="x86_64-unknown-linux-musl"
+              ;;
+            Linux:ARM64)
+              target="aarch64-unknown-linux-musl"
+              ;;
+            macOS:ARM64)
+              target="aarch64-apple-darwin"
+              ;;
+            *)
+              echo "Unsupported runner platform: ${RUNNER_OS_NAME}/${RUNNER_ARCH_NAME}" >&2
+              exit 1
+              ;;
+          esac
+
+          archive="cargo-rsg-${tag}-${target}.tar.gz"
+          base_url="https://github.com/juniorsundar/rust-style-guide/releases/download/${tag}"
+          tmp_dir="$(mktemp -d)"
+
+          curl -fsSL "${base_url}/${archive}" -o "${tmp_dir}/${archive}"
+          curl -fsSL "${base_url}/SHA256SUMS.txt" -o "${tmp_dir}/SHA256SUMS.txt"
+
+          (
+            cd "${tmp_dir}"
+            grep "  ${archive}$" SHA256SUMS.txt > expected.sha256
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum -c expected.sha256
+            else
+              shasum -a 256 -c expected.sha256
+            fi
+            tar -xzf "${archive}"
+          )
+
+          bin_dir="${tmp_dir}/bin"
+          mkdir -p "${bin_dir}"
+          mv "${tmp_dir}/cargo-rsg" "${bin_dir}/cargo-rsg"
+          chmod +x "${bin_dir}/cargo-rsg"
+          echo "${bin_dir}" >> "${GITHUB_PATH}"
+
+      - name: Determine optional tools
+        id: optional-tools
+        env:
+          WORK_DIR: ${{ inputs.working-directory }}
+          INPUT_DENY: ${{ inputs.cargo-deny }}
+          INPUT_SEMVER: ${{ inputs.cargo-semver-checks }}
+          INPUT_MACHETE: ${{ inputs.cargo-machete }}
+        run: |
+          set -euo pipefail
+          tools=()
+
+          if [[ "${INPUT_DENY}" == "true" ]]; then
+            tools+=("cargo-deny")
+          elif [[ "${INPUT_DENY}" == "auto" && -f "${WORK_DIR}/deny.toml" ]]; then
+            tools+=("cargo-deny")
+          fi
+
+          if [[ "${INPUT_SEMVER}" == "true" ]]; then
+            tools+=("cargo-semver-checks")
+          fi
+
+          if [[ "${INPUT_MACHETE}" == "true" ]]; then
+            tools+=("cargo-machete")
+          fi
+
+          joined=""
+          if [[ ${#tools[@]} -gt 0 ]]; then
+            joined="$(IFS=,; echo "${tools[*]}")"
+          fi
+          echo "tools=${joined}" >> "${GITHUB_OUTPUT}"
+
+      - name: Install optional tools
+        if: steps.optional-tools.outputs.tools != ''
+        uses: taiki-e/install-action@v2
+        with:
+          tool: ${{ steps.optional-tools.outputs.tools }}
+
+      - name: Run cargo-rsg check
+        working-directory: ${{ inputs.working-directory }}
+        run: cargo-rsg check --ci
