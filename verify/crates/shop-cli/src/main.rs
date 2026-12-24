@@ -1,9 +1,13 @@
+//! Core-only CLI binary completing the 3-hop workspace dependency chain.
+
 use std::process::ExitCode;
 
-fn run() -> Result<(), shop::orders::OrderError> {
-    let total = shop::orders::apply_discount(200, 10)?;
-    if total != 180 {
-        eprintln!("unexpected total: {total}");
+use shop_worker::runner::run_single_job;
+
+fn run() -> Result<(), String> {
+    let report = run_single_job(200, 10)?;
+    if report.summary.total_cents != 180 {
+        eprintln!("unexpected total: {}", report.summary.total_cents);
     }
     Ok(())
 }

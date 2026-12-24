@@ -1,0 +1,10 @@
+[package]
+name = "shop-core"
+version.workspace = true
+edition.workspace = true
+
+[package.metadata.rust-style-guide]
+profiles = ["library"]
+
+[lints]
+workspace = true

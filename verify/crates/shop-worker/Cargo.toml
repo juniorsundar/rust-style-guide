@@ -1,0 +1,13 @@
+[package]
+name = "shop-worker"
+version.workspace = true
+edition.workspace = true
+
+[package.metadata.rust-style-guide]
+profiles = ["async"]
+
+[dependencies]
+shop-async = { path = "../shop-async" }
+
+[lints]
+workspace = true

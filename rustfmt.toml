@@ -1,8 +1,4 @@
-# Stable rustfmt overrides for Edition 2024 projects (rustfmt 1.11.0-stable / Rust 1.100.1).
-# Unlisted options intentionally use rustfmt Edition 2024 defaults (100-column width,
-# 4-space indentation, sorted imports and modules).
-#
-# For Edition 2021 projects, change `style_edition` to "2021".
+# Managed by cargo-rsg. Do not edit manually. Run `cargo rsg sync` to update.
 
 style_edition = "2024"
 newline_style = "Unix"

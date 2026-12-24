@@ -1,0 +1,5 @@
+# Managed by cargo-rsg. Do not edit manually. Run `cargo rsg sync` to update.
+
+style_edition = "2024"
+newline_style = "Unix"
+use_field_init_shorthand = true

@@ -1,10 +1,10 @@
 [package]
 name = "shop-cli"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 
 [dependencies]
-shop = { path = "../shop" }
+shop-worker = { path = "../shop-worker" }
 
 [lints]
 workspace = true

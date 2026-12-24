@@ -1,5 +1,8 @@
+//! Isolated FFI byte span wrapper with lifetime tracking.
+
 use std::marker::PhantomData;
 
+/// Read-only byte span borrowing a slice for lifetime `'a`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct ByteSpan<'a> {
@@ -9,6 +12,7 @@ pub struct ByteSpan<'a> {
 }
 
 impl<'a> ByteSpan<'a> {
+    /// Constructs a byte span from a borrowed slice.
     #[must_use]
     pub fn from_slice(bytes: &'a [u8]) -> Self {
         Self {
@@ -18,6 +22,7 @@ impl<'a> ByteSpan<'a> {
         }
     }
 
+    /// Returns the underlying borrowed byte slice.
     #[must_use]
     pub fn as_slice(&self) -> &'a [u8] {
         #[expect(unsafe_code, reason = "FFI span wrapper borrows bytes for lifetime 'a")]

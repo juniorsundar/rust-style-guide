@@ -158,6 +158,39 @@ fn repo_markdown_relative_links_and_heading_anchors_are_valid() {
     );
 }
 
+#[test]
+fn three_way_version_parity_is_locked() {
+    let root = repo_root();
+    let package_version = env!("CARGO_PKG_VERSION");
+
+    let root_manifest: toml::Value =
+        toml::from_str(&fs::read_to_string(root.join("Cargo.toml")).expect("read root Cargo.toml"))
+            .expect("parse root Cargo.toml");
+    let root_meta_version = root_manifest
+        .get("workspace")
+        .and_then(|value| value.get("metadata"))
+        .and_then(|value| value.get("rust-style-guide"))
+        .and_then(|value| value.get("version"))
+        .and_then(toml::Value::as_str)
+        .expect("root workspace.metadata.rust-style-guide.version");
+
+    let verify_manifest: toml::Value = toml::from_str(
+        &fs::read_to_string(root.join("verify/Cargo.toml")).expect("read verify/Cargo.toml"),
+    )
+    .expect("parse verify/Cargo.toml");
+    let verify_meta_version = verify_manifest
+        .get("workspace")
+        .and_then(|value| value.get("metadata"))
+        .and_then(|value| value.get("rust-style-guide"))
+        .and_then(|value| value.get("version"))
+        .and_then(toml::Value::as_str)
+        .expect("verify workspace.metadata.rust-style-guide.version");
+
+    assert_eq!(package_version, "0.1.0");
+    assert_eq!(root_meta_version, package_version);
+    assert_eq!(verify_meta_version, package_version);
+}
+
 fn collect_markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {
     if !dir.is_dir() {
         return;

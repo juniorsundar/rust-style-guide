@@ -7,5 +7,6 @@ mod check_pipeline;
 mod contract;
 mod init_sync;
 mod negative_lints;
+mod positive_showcase;
 mod repo_integrity;
 mod support;

@@ -1,15 +1,11 @@
-# Stable Clippy overrides for clippy 0.1.100 (Rust 1.100.1).
-# Unlisted thresholds use Clippy defaults (cognitive complexity 25, 7 arguments,
-# 200-byte enum variants, 128-byte errors). Pair with workspace-lints.toml.
+# Managed by cargo-rsg. Do not edit manually. Run `cargo rsg sync` to update.
 
-# Tightened function complexity bounds
 too-many-lines-threshold = 80
 max-fn-params-bools = 2
 
-# Placeholder local variable and field names (file/module names are checked by scripts/check-structure.py)
 disallowed-names = ["..", "misc", "temp", "tmp"]
 
-# Exempt #[cfg(test)] and tests/ from production panic bans
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
+allow-print-in-tests = true

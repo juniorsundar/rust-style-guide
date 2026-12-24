@@ -4,8 +4,13 @@ members = ["crates/*"]
 
 [workspace.package]
 edition = "2024"
+version = "0.1.0"
 
-# Keep everything below identical to ../workspace-lints.toml (enforced by CI).
+[workspace.metadata.rust-style-guide]
+version = "0.1.0"
+
+[workspace.lints]
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 unreachable_pub = "warn"
@@ -14,25 +19,20 @@ unused_qualifications = "warn"
 unused_macro_rules = "warn"
 trivial_casts = "warn"
 trivial_numeric_casts = "warn"
+unfulfilled_lint_expectations = "deny"
 
 [workspace.lints.rustdoc]
 broken_intra_doc_links = "deny"
 private_intra_doc_links = "warn"
 
 [workspace.lints.clippy]
-# Baseline groups (priority = -1 lets individual overrides below win)
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
-
-# Relax noisy pedantic lints that clash with domain naming or anti-debt doc rules
 module_name_repetitions = "allow"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 doc_markdown = "allow"
 must_use_candidate = "allow"
-
-# Production panic and debug bans (unwrap/panic exempted in tests via clippy.toml;
-# note that `unreachable` has no test exemption, so use `panic!` or `assert!` in tests)
 unwrap_used = "deny"
 panic = "deny"
 todo = "deny"
@@ -41,31 +41,27 @@ unreachable = "deny"
 dbg_macro = "deny"
 get_unwrap = "deny"
 unwrap_in_result = "warn"
-
-# Imports and manifest hygiene
+let_underscore_must_use = "deny"
+unused_result_ok = "deny"
+map_err_ignore = "warn"
+string_slice = "deny"
 wildcard_imports = "deny"
 wildcard_dependencies = "deny"
 negative_feature_names = "deny"
 redundant_feature_names = "warn"
-
-# Code shape and allocations
 cognitive_complexity = "warn"
 too_many_lines = "warn"
 large_futures = "warn"
 verbose_file_reads = "warn"
 rc_buffer = "warn"
-mem_forget = "warn"
-
-# Async and concurrency safety
+mem_forget = "deny"
 await_holding_lock = "deny"
 await_holding_refcell_ref = "deny"
 mutex_atomic = "warn"
 rc_mutex = "warn"
-
-# Unsafe hygiene (applies inside crates or blocks that locally expect/allow unsafe_code)
 undocumented_unsafe_blocks = "deny"
 multiple_unsafe_ops_per_block = "deny"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+ignore_without_reason = "deny"
 
-# Lint suppression hygiene
-allow_attributes = "warn"
-allow_attributes_without_reason = "warn"
