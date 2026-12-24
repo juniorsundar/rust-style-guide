@@ -1,6 +1,6 @@
 # Modules and layout
 
-Back to [README](README.md).
+Back to [README](../../README.md) · [Agent contract](../../agent-contract.md) · [Philosophy](../philosophy.md) · [Deterministic guardrails](../guardrails.md) · [Domain profiles](../profiles.md) · [Adoption](../adoption.md)
 
 ## Binary and library split
 
@@ -45,7 +45,7 @@ src/
 
 ## Module file layout
 
-You **SHOULD** use the `foo.rs` plus `foo/bar.rs` layout introduced in Rust 2018. Having many `mod.rs` files fills editor tabs and file pickers with identical names. Pick one convention per repository and stay consistent.
+You **MUST** use the `foo.rs` plus `foo/bar.rs` layout and avoid `mod.rs` files under `src/` (enforced in [Deterministic guardrails](../guardrails.md)). Keeping one consistent layout prevents editor tabs and file pickers from filling with identical `mod.rs` names.
 
 ## File cohesion
 
@@ -77,11 +77,11 @@ Avoid splitting tiny helper types into 15-line sibling files like `order_id.rs` 
 
 Role-named files (`dispatch.rs`, `config.rs`, `metrics.rs`) are fine when a module groups functions or glue around a clear responsibility with no single dominant type.
 
-Run [scripts/check-structure.py](scripts/check-structure.py) in CI to reject grab-bag and ticket-numbered filenames in `src/`.
+Grab-bag and ticket-numbered filenames in `src/` are rejected automatically (enforced in [Deterministic guardrails](../guardrails.md)).
 
 ## Parent module files
 
-You **MUST** keep `lib.rs` and non-leaf parent modules (`billing.rs`) free of business logic. Limit them to module declarations, imports, re-exports, and module-level attributes (`#![...]`, `#[cfg(...)]`).
+You **MUST** keep `lib.rs` and non-leaf parent modules (`billing.rs`) free of business logic (enforced in [Deterministic guardrails](../guardrails.md)). Limit them to module declarations, imports, re-exports, and module-level attributes (`#![...]`, `#[cfg(...)]`). Single-file crates without submodules and `proc-macro = true` crate roots are exempt.
 
 ```rust
 // src/billing.rs
@@ -97,17 +97,14 @@ pub use ledger::Ledger;
 You **SHOULD** keep items private by default and widen visibility step by step.
 
 - Private (default) for helpers used inside one module.
-- `pub(crate)` for internal types shared across modules in the same crate, and for shared helpers inside `#[cfg(test)]` modules or `tests/integration/support.rs` (since `unreachable_pub` flags unused `pub` items inside private or test modules).
+- `pub(crate)` for internal types shared across modules in the same crate, and for shared helpers inside `#[cfg(test)]` modules or `tests/integration/support.rs` (enforced via `unreachable_pub` in [Deterministic guardrails](../guardrails.md)).
 - `pub` for items intentionally exposed outside the crate.
 
-How you expose `pub` items depends on whether the crate is a library or an application.
-
-- For **libraries**, re-export the stable public API from `lib.rs` or top-level feature facades and keep internal submodules private. Callers then import `my_crate::Invoice` or `my_crate::billing::Invoice`, leaving you free to move files inside the crate without breaking semver.
-- For **applications**, expose cohesive feature modules (`pub mod billing;` or `pub(crate) mod billing;`). Dumping dozens of types into one flat re-export block at `lib.rs` creates merge conflicts and hides which domain owns a type.
+In application crates, expose cohesive feature modules (`pub mod billing;` or `pub(crate) mod billing;`). Dumping dozens of types into one flat re-export block at `lib.rs` creates merge conflicts and hides which domain owns a type. For shared or published libraries, see the `library` profile in [Domain profiles](../profiles.md).
 
 ## Generated code
 
-You **MUST** place generated code (protobuf stubs, parser tables, build-script output) in its own clearly named module (for example `src/proto.rs`) or dedicated crate. Keep hand-written logic in sibling modules so regenerating files never overwrites manual edits.
+You **MUST** place generated code (protobuf stubs, parser tables, build-script output) in its own clearly named module (for example `src/proto.rs`) or dedicated crate. Keep hand-written logic in sibling modules so regenerating files never overwrites manual edits. Register checked-in generated files through `generated-paths` metadata (see [Deterministic guardrails](../guardrails.md)).
 
 ## Conditional compilation (`#[cfg]`)
 

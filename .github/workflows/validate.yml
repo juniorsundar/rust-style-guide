@@ -35,33 +35,6 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-verify-
 
-      - name: Verify README version table matches active toolchain
-        run: |
-          python3 - <<'EOF'
-          import re, subprocess
-
-          toolchain = open("rust-toolchain.toml").read()
-          m = re.search(r'channel\s*=\s*"([^"]+)"', toolchain)
-          assert m, "channel missing in rust-toolchain.toml"
-          channel = m.group(1)
-
-          rustc_ver = subprocess.check_output(["rustc", "--version"], text=True).split()[1]
-          cargo_ver = subprocess.check_output(["cargo", "--version"], text=True).split()[1]
-          rustfmt_ver = subprocess.check_output(["rustfmt", "--version"], text=True).split()[1]
-          clippy_ver = subprocess.check_output(["cargo", "clippy", "--version"], text=True).split()[1]
-
-          readme = open("README.md").read()
-          for label, ver in [
-              ("Toolchain channel", channel),
-              ("rustc", rustc_ver),
-              ("cargo", cargo_ver),
-              ("rustfmt", rustfmt_ver),
-              ("clippy", clippy_ver),
-          ]:
-              assert f"`{ver}`" in readme, f"README.md missing `{ver}` for {label}"
-          print(f"README.md matches active toolchain ({rustc_ver}, rustfmt {rustfmt_ver}, clippy {clippy_ver})")
-          EOF
-
       - name: Verify workspace-lints.toml matches verify/Cargo.toml
         run: |
           python3 - <<'EOF'

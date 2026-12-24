@@ -81,7 +81,7 @@ The command runs six stages in order.
 
 ### `cargo rsg contract`
 
-Print the concise Philosophy and Agent Contract offline, filtered to the repository's active Domain Profiles, annotated with which workspace crates each profile governs, listing any `exempt-crates`, and stripped of relative Markdown links.
+Print the concise Philosophy and contract summary offline, filtered to the repository's active Domain Profiles, annotated with which workspace crates each profile governs, listing any `exempt-crates`, and stripped of relative Markdown links.
 
 ```bash
 cargo rsg contract [-p <crate>] [--profile <p>] [--all]

@@ -1,8 +1,8 @@
 # Naming and types
 
-Back to [README](README.md).
+Back to [README](../../README.md) · [Agent contract](../../agent-contract.md) · [Philosophy](../philosophy.md) · [Deterministic guardrails](../guardrails.md) · [Domain profiles](../profiles.md) · [Adoption](../adoption.md)
 
-## Domain types and units
+## Domain types, units, and integer widths
 
 Inside Rust code, you **SHOULD** represent domain values, units, and validated invariants with dedicated types so the compiler prevents mix-ups.
 
@@ -38,15 +38,19 @@ pub struct RetryPolicy {
 
 Keep the inner field of a validated newtype private so callers construct it through the validating constructor.
 
+You **SHOULD** use fixed-width integers (`u32`, `u64`, `i64`) or domain newtypes for wire formats, persisted records, and domain quantities, and keep `usize` for memory indexing and collection lengths.
+
 When raw primitives are required at config, JSON, SQL, or FFI boundaries, include the unit in the field name (`timeout_ms`, `max_size_bytes`).
 
-Plain data transfer objects and config structs with no cross-field invariants **MAY** use public fields. On externally published library structs that may gain fields later, add `#[non_exhaustive]` (note that `#[non_exhaustive]` prevents downstream callers from constructing the struct with literal syntax, so provide a constructor).
+Plain data transfer objects and config structs with no cross-field invariants can use public fields. Avoid implementing `Deref` on a newtype just to inherit methods from its inner type. Implement explicit methods or `AsRef` when needed.
 
-Avoid implementing `Deref` on a newtype just to inherit methods from its inner type. Implement explicit methods or `AsRef` when needed.
+## Full-word naming
+
+You **SHOULD** spell identifiers out with complete domain words and explicit units. Reject ad-hoc abbreviations (`mgr`, `ctx_val`, `proc_cnt`, `usr_cfg`) that force readers to guess what a symbol means. Only standard Rust and systems tokens (`id`, `io`, `fmt`, `cfg`, `len`, `buf`, `tx`/`rx`, `fn`) are acceptable abbreviations.
 
 ## Constructors and conversion prefixes
 
-Follow the standard Rust method naming conventions so callers can tell the cost and ownership behavior at the call site.
+Follow standard Rust method naming conventions so callers can tell cost and ownership behavior at the call site.
 
 | Pattern | Meaning | Example |
 | --- | --- | --- |
@@ -72,7 +76,7 @@ pub fn with_timeout(mut self, timeout: Duration) -> Self {
 
 ## Trait and API design
 
-Start with concrete structs and enums. Introduce a trait only when at least two concrete implementations exist today (such as a real backend and an in-memory test double) or when external callers must extend behavior. Speculative single-implementation traits add boilerplate and hide call graphs.
+Start with concrete structs and enums. You **SHOULD** introduce a trait only when at least two concrete implementations exist today or when external callers must extend behavior. Speculative single-implementation traits add boilerplate and hide call graphs.
 
 Choose the simplest dispatch mechanism that fits the boundary.
 
@@ -80,7 +84,7 @@ Choose the simplest dispatch mechanism that fits the boundary.
 - Use generics (`impl Trait` or `<T: Trait>`) on small hot-path helpers or when callers need zero-cost specialization.
 - Use trait objects (`&dyn Trait` or `Box<dyn Trait>`) at plugin boundaries, startup wiring, or heterogeneous collections to keep compile times and binary sizes small.
 
-Keep synchronization wrappers (`Arc<Mutex<T>>`, `Arc<RwLock<T>>`) internal to a struct. Expose clean methods on a domain handle (`QueueHandle::push(&self, job)`) so callers do not manage locks directly.
+You **SHOULD** keep synchronization wrappers (`Arc<Mutex<T>>`, `Arc<RwLock<T>>`) internal to a struct. Expose clean methods on a domain handle (`QueueHandle::push(&self, job)`) so callers do not manage locks directly.
 
 ```rust
 // Good public API hides the synchronization primitive.
@@ -98,15 +102,10 @@ impl JobQueue {
 
 ## Banned grab-bag names
 
-You **MUST NOT** use these words as the entire name of a module, file, or type.
+You **MUST NOT** use these words as the entire name of a module, file, or type (enforced in [Deterministic guardrails](../guardrails.md)).
 
 `utils`, `common`, `misc`, `helpers`, `shared`, `data`, `info`, `obj`, `item`, `val`, `temp`, `foo`, and any name containing a ticket or issue number (such as `fix_1423.rs` or `jira_88`).
 
-Enforcement is split across two tools.
-
-- [scripts/check-structure.py](scripts/check-structure.py) checks `src/` trees for banned filenames, banned module directory names, and ticket-numbered files.
-- `disallowed-names` in [clippy.toml](clippy.toml) catches placeholder local variable and field bindings (`foo`, `bar`, `baz`, `misc`, `temp`, `tmp`).
-
 Compound domain names are allowed because they describe a real concept (`OrderItem`, `HostInfo`, `process_spawn`, `handle_event`, `JoinHandle`). The ban applies to standalone generic names that hide what the file or type owns.
 
-For shared integration-test helpers, prefer `tests/integration/support.rs` (see [Tests and tooling](tests-and-tooling.md)). If an existing repository already uses `tests/common/mod.rs`, keep it or rename it during cleanup.
+For shared integration-test helpers, place them in `tests/integration/support.rs` (see [Testing](testing.md)).

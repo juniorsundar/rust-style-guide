@@ -1,6 +1,6 @@
 # Documentation
 
-Back to [README](README.md).
+Back to [README](../../README.md) · [Agent contract](../../agent-contract.md) · [Philosophy](../philosophy.md) · [Deterministic guardrails](../guardrails.md) · [Domain profiles](../profiles.md) · [Adoption](../adoption.md)
 
 ## Code as source of truth
 
@@ -13,7 +13,7 @@ Write clear types, module names, and function names first. Add a comment only wh
 A comment is worth keeping when it removes confusion the code does not show.
 
 - Intent or a hidden constraint a reader would not guess.
-- An unidiomatic choice, stated right beside the code so a future editor does not "fix" it back.
+- An unidiomatic choice, stated right beside the code so a future editor does not revert it.
 - The reason a bug fix or workaround holds.
 - Safety invariants on `unsafe` code.
 
@@ -31,7 +31,7 @@ if response.status() == StatusCode::CONFLICT {
 let found = items.iter().find(|item| item.name == target);
 ```
 
-Keep comments to two or three sentences. If you need a longer explanation or struggle to phrase a comment clearly, simplify the code or rename the symbols first.
+You **SHOULD** keep comments to two or three sentences. If you need a longer explanation or struggle to phrase a comment clearly, simplify the code or rename the symbols first.
 
 ## Unnecessary comments
 
@@ -64,10 +64,10 @@ Link external sources when they save a real search.
 
 Apply the same anti-debt rule to rustdoc comments.
 
-- **Crate and module headers (`//!`).** Add a one-line `//!` summary only when the crate or module name alone does not explain its role. Skip boilerplate headers on self-explanatory files.
-- **Internal crates and applications.** Do not turn on blanket `missing_docs` or `missing_errors_doc`. Document only items whose contract, invariants, or edge cases are not obvious from the signature and typed error enum.
-- **Published libraries.** Crates shipped to external consumers **SHOULD** opt into `#![warn(missing_docs)]` (and optionally `clippy::missing_errors_doc` and `clippy::missing_panics_doc`) in `src/lib.rs`, keep each summary brief, and put API examples in runnable doctests verified by `cargo test --doc`.
-- **Unsafe functions (`# Safety`).** Every `unsafe fn` **MUST** carry a `# Safety` section listing the invariants callers must uphold. `clippy::missing_safety_doc`, `clippy::undocumented_unsafe_blocks`, and `rustdoc::broken_intra_doc_links` in [workspace-lints.toml](workspace-lints.toml) check safety docs and doc links automatically.
+- Add a one-line `//!` crate or module summary only when the crate or module name alone does not explain its role. Skip boilerplate headers on self-explanatory files.
+- In internal crates and applications, document only items whose contract, invariants, or edge cases are not obvious from the signature and typed error enum.
+- For shared or published libraries, opt into the `library` profile (see [Domain profiles](../profiles.md)), keep each summary brief, and put API examples in runnable doctests verified by `cargo test --doc`.
+- Every `unsafe fn` **MUST** carry a `# Safety` section listing the invariants callers must uphold (enforced alongside `broken_intra_doc_links` in [Deterministic guardrails](../guardrails.md)).
 
 ```rust
 /// Applies a percentage discount, rounding down to whole cents.
@@ -86,4 +86,4 @@ pub fn apply_discount(subtotal_cents: u64, percent: u8) -> Result<u64, OrderErro
 }
 ```
 
-Whenever you edit a function or module, update or delete any nearby comment that no longer matches.
+Whenever you edit a function or module, you **SHOULD** update or delete any nearby comment that no longer matches.
