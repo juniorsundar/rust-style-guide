@@ -104,6 +104,15 @@ pub struct CheckArgs {
     /// Git ref used to report touched workspace crates.
     #[arg(long, value_name = "REF")]
     pub diff_base: Option<String>,
+    /// Stop at the first failing verification stage.
+    #[arg(long)]
+    pub fail_fast: bool,
+    /// Run stages 1 to 3 only and print a non-final warning banner.
+    #[arg(long)]
+    pub quick: bool,
+    /// Add `--locked` builds and run enabled optional CI tools.
+    #[arg(long)]
+    pub ci: bool,
     /// Path to workspace directory or `Cargo.toml` (defaults to current directory).
     #[arg(long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
@@ -217,6 +226,9 @@ fn handle_check(args: CheckArgs) -> ExitCode {
     let options = CheckOptions {
         format,
         diff_base: args.diff_base,
+        fail_fast: args.fail_fast,
+        quick: args.quick,
+        ci: args.ci,
     };
 
     match run_check(&target, &options) {
@@ -245,6 +257,36 @@ fn handle_check(args: CheckArgs) -> ExitCode {
 }
 
 fn print_check_human(report: &CheckReport) {
+    if report.quick {
+        println!(
+            "WARNING: --quick mode ran stages 1 to 3 only. Docs and tests were skipped. Run full `cargo rsg check` before finishing."
+        );
+    }
+
+    for stage in &report.stages {
+        let status = match stage.status {
+            crate::check::StageStatus::Passed => "passed",
+            crate::check::StageStatus::Failed => "failed",
+            crate::check::StageStatus::Skipped => "skipped",
+            crate::check::StageStatus::Advisory => "advisory",
+        };
+        if let Some(detail) = &stage.detail {
+            println!(
+                "stage {} [{}]: {status} ({detail})",
+                stage.stage, stage.name
+            );
+        } else {
+            println!("stage {} [{}]: {status}", stage.stage, stage.name);
+        }
+    }
+
+    if !report.advisory_notes.is_empty() {
+        println!("advisory notes ({}):", report.advisory_notes.len());
+        for note in &report.advisory_notes {
+            println!("  - {note}");
+        }
+    }
+
     if !report.exempt_crates.is_empty() {
         println!("exempt crates ({}):", report.exempt_crates.len());
         for exempt in &report.exempt_crates {

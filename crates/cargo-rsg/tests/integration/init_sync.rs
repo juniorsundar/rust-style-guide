@@ -76,11 +76,11 @@ edition = "2024"
     let lib_rs = read_file(dir.path(), "src/lib.rs");
     assert!(lib_rs.contains("// rsg:profile-begin"));
     assert!(lib_rs.contains("missing_docs,"));
-    assert!(lib_rs.contains("clippy::large_futures,"));
+    assert!(lib_rs.contains("clippy::large_futures"));
 
     let main_rs = read_file(dir.path(), "src/main.rs");
     assert!(main_rs.contains("// rsg:profile-begin"));
-    assert!(main_rs.contains("clippy::large_futures,"));
+    assert!(main_rs.contains("clippy::large_futures"));
     assert!(
         !main_rs.contains("missing_docs"),
         "library lints must not leak into bin root:\n{main_rs}"
@@ -330,7 +330,7 @@ profiles = ["async"]
 
     let svc_lib = read_file(dir.path(), "crates/svc/src/lib.rs");
     assert!(svc_lib.contains("// rsg:profile-begin"));
-    assert!(svc_lib.contains("clippy::large_futures,"));
+    assert!(svc_lib.contains("clippy::large_futures"));
 
     // Drop the async profile and re-sync -> stale crate-local clippy.toml and empty block removed.
     write_file(

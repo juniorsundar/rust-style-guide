@@ -36,7 +36,7 @@ edition = "2024"
 default = []
 "#,
     );
-    write_file(root, "vendor/dep-with-default/src/lib.rs", "");
+    write_file(root, "vendor/dep-with-default/src/lib.rs", "//! Fixture.\n");
 
     write_file(
         root,
@@ -47,7 +47,7 @@ version = "0.1.0"
 edition = "2024"
 "#,
     );
-    write_file(root, "vendor/dep-no-default/src/lib.rs", "");
+    write_file(root, "vendor/dep-no-default/src/lib.rs", "//! Fixture.\n");
 
     write_file(
         root,
@@ -61,7 +61,7 @@ edition = "2024"
 default = []
 "#,
     );
-    write_file(root, "vendor/dep-allowlisted/src/lib.rs", "");
+    write_file(root, "vendor/dep-allowlisted/src/lib.rs", "//! Fixture.\n");
 }
 
 fn setup_workspace_members(root: &Path) {
@@ -88,12 +88,12 @@ profiles = ["library"]
     write_file(
         root,
         "crates/core-lib/src/lib.rs",
-        "//! Core library.\n\npub fn answer() -> u32 { 42 }\n",
+        "//! Core library.\n\n/// Return the answer.\npub fn answer() -> u32 {\n    42\n}\n",
     );
     write_file(
         root,
         "crates/core-lib/tests/integration.rs",
-        "#[test]\nfn smoke() { assert_eq!(core_lib::answer(), 42); }\n",
+        "#[test]\nfn smoke() {\n    assert_eq!(core_lib::answer(), 42);\n}\n",
     );
 
     write_file(
@@ -114,7 +114,7 @@ profiles = ["async"]
     write_file(
         root,
         "crates/svc-async/src/lib.rs",
-        "//! Async service.\n\npub fn run() -> u32 { core_lib::answer() }\n",
+        "//! Async service.\n\npub fn run() -> u32 {\n    core_lib::answer()\n}\n",
     );
 
     write_file(
@@ -127,11 +127,13 @@ edition = "2024"
 
 [dependencies]
 dep-with-default = { path = "../../vendor/dep-with-default" }
+
+[lints]
 "#,
     );
-    write_file(root, "crates/legacy-exempt/src/lib.rs", "");
-    write_file(root, "crates/legacy-exempt/tests/one.rs", "");
-    write_file(root, "crates/legacy-exempt/tests/two.rs", "");
+    write_file(root, "crates/legacy-exempt/src/lib.rs", "//! Legacy.\n");
+    write_file(root, "crates/legacy-exempt/tests/one.rs", "//! Test.\n");
+    write_file(root, "crates/legacy-exempt/tests/two.rs", "//! Test.\n");
 }
 
 /// Create a clean multi-crate workspace with `init` + `sync` already applied.

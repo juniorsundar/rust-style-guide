@@ -25,6 +25,40 @@ pub struct CheckOptions {
     pub format: OutputFormat,
     /// Optional git ref used to report touched workspace crates.
     pub diff_base: Option<String>,
+    /// Stop at the first failing verification stage.
+    pub fail_fast: bool,
+    /// Run stages 1 to 3 only with a non-final warning banner.
+    pub quick: bool,
+    /// Enable `--locked` builds and optional CI ecosystem tools.
+    pub ci: bool,
+}
+
+/// Outcome of an individual verification stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StageStatus {
+    /// Stage completed with zero errors.
+    Passed,
+    /// Stage failed with one or more errors.
+    Failed,
+    /// Stage was skipped due to mode flags, fail-fast, or compile failure.
+    Skipped,
+    /// Advisory check completed with informational output.
+    Advisory,
+}
+
+/// Summary of one verification stage executed by `cargo rsg check`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StageResult {
+    /// Stage number in pipeline order.
+    pub stage: u8,
+    /// Stable stage identifier.
+    pub name: String,
+    /// Outcome of the stage.
+    pub status: StageStatus,
+    /// Optional detail message for the stage outcome.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// Severity level of a `cargo rsg check` diagnostic.
@@ -133,6 +167,15 @@ pub struct CheckReport {
     pub workspace_root: PathBuf,
     /// True when zero error diagnostics were produced.
     pub passed: bool,
+    /// True when `--quick` mode ran stages 1 to 3 only.
+    pub quick: bool,
+    /// True when `--ci` mode enabled locked builds and optional tools.
+    pub ci: bool,
+    /// Ordered stage execution results.
+    pub stages: Vec<StageResult>,
+    /// Advisory messages from non-blocking optional tools.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub advisory_notes: Vec<String>,
     /// Crates skipped from member-level enforcement due to `exempt-crates`.
     pub exempt_crates: Vec<ExemptCrateReport>,
     /// Deterministic Production versus Test suppression audit summary.

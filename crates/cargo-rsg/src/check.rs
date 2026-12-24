@@ -5,6 +5,7 @@ mod config;
 mod diff;
 mod engine;
 mod manifest;
+mod pipeline;
 mod profiles;
 mod source;
 mod types;
@@ -12,5 +13,6 @@ mod types;
 pub use engine::run_check;
 pub use types::{
     CheckError, CheckOptions, CheckReport, Diagnostic, DiffSummary, ExemptCrateReport,
-    LargeFileHint, OutputFormat, Severity, SuppressionAudit, SuppressionEntry, SuppressionKind,
+    LargeFileHint, OutputFormat, Severity, StageResult, StageStatus, SuppressionAudit,
+    SuppressionEntry, SuppressionKind,
 };

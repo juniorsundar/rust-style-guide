@@ -169,14 +169,14 @@ fn seed_positive_edge_case_workspace(root: &Path) {
     write_file(
         root,
         "crates/core_lib/src/generated_out.rs",
-        "#![allow(warnings)]\ninclude!(concat!(env!(\"OUT_DIR\"), \"/generated.rs\"));\n",
+        "#![allow(warnings, clippy::allow_attributes, reason = \"generated code\")]\ninclude!(concat!(env!(\"OUT_DIR\"), \"/generated.rs\"));\n",
     );
     write_file(
         root,
         "crates/core_lib/src/engine.rs",
         r##"// #[ignore] #[allow(warnings)]
 pub fn sample() -> &'static str {
-    r#"#![allow(clippy::all)] #[ignore]"#
+    r"#![allow(clippy::all)] #[ignore]"
 }
 
 #[cfg(test)]
@@ -194,23 +194,28 @@ mod tests {
     );
     write_file(
         root,
+        "crates/core_lib/build.rs",
+        "use std::fs;\nuse std::path::PathBuf;\n\nfn main() -> std::io::Result<()> {\n    let out_dir = PathBuf::from(std::env::var_os(\"OUT_DIR\").unwrap_or_default());\n    fs::write(out_dir.join(\"generated.rs\"), \"\")\n}\n",
+    );
+    write_file(
+        root,
         "crates/macro_crate/Cargo.toml",
         "[package]\nname = \"macro_crate\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\nproc-macro = true\n",
     );
     write_file(
         root,
         "crates/macro_crate/src/lib.rs",
-        "mod expand;\npub fn helper_in_proc_macro_root() {}\n",
+        "extern crate proc_macro;\nmod expand;\n\n#[proc_macro]\npub fn helper_in_proc_macro_root(input: proc_macro::TokenStream) -> proc_macro::TokenStream {\n    expand::expand_tokens();\n    input\n}\n",
     );
     write_file(
         root,
         "crates/macro_crate/src/expand.rs",
-        "pub fn expand_tokens() {}\n",
+        "pub(crate) fn expand_tokens() {}\n",
     );
     write_file(
         root,
         "crates/legacy_exempt/Cargo.toml",
-        "[package]\nname = \"legacy_exempt\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[package]\nname = \"legacy_exempt\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lints]\n",
     );
     write_file(
         root,
@@ -242,6 +247,11 @@ fn ast_honors_positive_edge_cases_raw_strings_proc_macro_feature_ignores_and_out
         "[workspace.metadata.rust-style-guide]\nallow-ignored-tests = [\"allowlisted_ignore\"]\nexempt-crates = [{ name = \"legacy_exempt\", reason = \"scheduled migration\" }]",
     );
     write_file(tmp.path(), "Cargo.toml", &updated);
+    write_file(
+        tmp.path(),
+        "crates/legacy_exempt/Cargo.toml",
+        "[package]\nname = \"legacy_exempt\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lints]\n",
+    );
 
     let (passed, json) = check_json(tmp.path(), &[]);
     assert!(passed, "expected clean check, got: {json:#}");

@@ -107,13 +107,22 @@ fn collect_lints_for_target(
 fn render_block(lints: &[String]) -> String {
     let mut out = String::new();
     out.push_str(PROFILE_BEGIN);
-    out.push_str("\n#![deny(\n");
-    for lint in lints {
-        out.push_str("    ");
-        out.push_str(lint);
-        out.push_str(",\n");
+    if let [single] = lints {
+        out.push_str("\n#![deny(");
+        out.push_str(single);
+        out.push_str(")]\n");
+    } else {
+        out.push_str("\n#![deny(\n");
+        for (idx, lint) in lints.iter().enumerate() {
+            out.push_str("    ");
+            out.push_str(lint);
+            if idx + 1 < lints.len() {
+                out.push(',');
+            }
+            out.push('\n');
+        }
+        out.push_str(")]\n");
     }
-    out.push_str(")]\n");
     out.push_str(PROFILE_END);
     out
 }

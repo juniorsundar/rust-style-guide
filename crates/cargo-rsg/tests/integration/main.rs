@@ -3,7 +3,9 @@
 mod bootstrap;
 mod check_ast_naming_audit;
 mod check_config_manifest;
+mod check_pipeline;
 mod contract;
 mod init_sync;
+mod negative_lints;
 mod repo_integrity;
 mod support;
