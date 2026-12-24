@@ -1,5 +1,5 @@
 # Declarative `library` Domain Profile overlay.
-# Strictly monotonic over Universal Core; applies only to `lib` targets in mixed packages.
+# Strictly monotonic over Universal Core, applying only to `lib` targets in mixed packages.
 
 name = "library"
 targets = ["lib"]

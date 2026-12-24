@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::check::{CheckOptions, CheckReport, OutputFormat, run_check};
+use crate::contract::{ContractOptions, render_contract};
 use crate::reconcile::{ChangeKind, InitOptions, ReconcileReport, SyncOptions, run_init, run_sync};
 
 /// Unified Rust style guide guardrail CLI.
@@ -15,7 +16,7 @@ use crate::reconcile::{ChangeKind, InitOptions, ReconcileReport, SyncOptions, ru
     name = "cargo-rsg",
     bin_name = "cargo rsg",
     version,
-    about = "Unified Rust style guide guardrail CLI, baseline reconciler, and offline agent contract renderer"
+    about = "Unified Rust style guide guardrail CLI, baseline reconciler, and offline contract renderer"
 )]
 pub struct Cli {
     /// Subcommand to execute.
@@ -32,8 +33,25 @@ pub enum Command {
     Sync(SyncArgs),
     /// Run the full Universal Core and Domain Profile verification pipeline.
     Check(CheckArgs),
-    /// Print the offline agent contract tailored to this repository's active profiles.
-    Contract,
+    /// Print the offline contract tailored to this repository's active profiles.
+    Contract(ContractArgs),
+}
+
+/// Arguments for `cargo rsg contract`.
+#[derive(Debug, Args)]
+pub struct ContractArgs {
+    /// Filter strictly to a single workspace member crate's profiles.
+    #[arg(short = 'p', long = "package", value_name = "CRATE")]
+    pub package: Option<String>,
+    /// Explicit Domain Profile override (repeatable: `library`, `async`).
+    #[arg(long = "profile", value_name = "PROFILE")]
+    pub profiles: Vec<String>,
+    /// Output Universal Core plus all active Domain Profiles.
+    #[arg(long)]
+    pub all: bool,
+    /// Path to workspace directory or `Cargo.toml` (defaults to current directory).
+    #[arg(long, value_name = "PATH")]
+    pub manifest_path: Option<PathBuf>,
 }
 
 /// Arguments for `cargo rsg init`.
@@ -121,8 +139,25 @@ pub fn run() -> ExitCode {
         Command::Init(args) => handle_init(args),
         Command::Sync(args) => handle_sync(args),
         Command::Check(args) => handle_check(args),
-        Command::Contract => {
-            eprintln!("cargo-rsg: subcommand not yet implemented in this release");
+        Command::Contract(args) => handle_contract(args),
+    }
+}
+
+fn handle_contract(args: ContractArgs) -> ExitCode {
+    let target = args.manifest_path.unwrap_or_else(|| PathBuf::from("."));
+    let options = ContractOptions {
+        package: args.package,
+        profiles: args.profiles,
+        all: args.all,
+    };
+
+    match render_contract(&target, &options) {
+        Ok(rendered) => {
+            print!("{rendered}");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("cargo-rsg contract failed: {err}");
             ExitCode::FAILURE
         }
     }

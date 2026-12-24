@@ -16,13 +16,13 @@ pub const INSTALLED_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Header banner written at the top of 100%-generated managed config files.
 pub const MANAGED_BANNER: &str =
-    "# Managed by cargo-rsg — do not edit manually; run `cargo rsg sync` to update.";
+    "# Managed by cargo-rsg. Do not edit manually. Run `cargo rsg sync` to update.";
 
 /// Concise operational pointer snippet printed by `cargo rsg init` for `AGENTS.md`.
 pub const AGENT_INSTRUCTIONS_SNIPPET: &str = "\
 ## Rust Style Guide (`cargo-rsg`)
 - Run `cargo rsg contract` before writing Rust code to load active rules and Domain Profiles.
-- Run `cargo rsg check` before finishing any change; never silence lints without an explicit `#[expect(..., reason = \"...\")]`.
+- Run `cargo rsg check` before finishing any change. Use explicit `#[expect(..., reason = \"...\")]` for any lint exception.
 - Run `cargo rsg sync` after upgrading `cargo-rsg` or changing crate profiles.";
 
 /// Options controlling `cargo rsg init`.

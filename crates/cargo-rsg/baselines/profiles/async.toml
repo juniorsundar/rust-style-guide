@@ -1,5 +1,5 @@
 # Declarative `async` Domain Profile overlay.
-# Strictly monotonic over Universal Core; applies to both `lib` and `bin` targets.
+# Strictly monotonic over Universal Core, applying to both `lib` and `bin` targets.
 
 name = "async"
 targets = ["lib", "bin"]
@@ -11,99 +11,99 @@ semver-checks = false
 
 [[disallowed-methods]]
 path = "std::thread::sleep"
-reason = "blocks the async executor thread; use an async timer instead"
+reason = "blocks the async executor thread, so use an async timer instead"
 
 [[disallowed-methods]]
 path = "std::net::TcpStream::connect"
-reason = "blocks the async executor thread; use an async networking primitive"
+reason = "blocks the async executor thread, so use an async networking primitive"
 
 [[disallowed-methods]]
 path = "std::net::TcpListener::bind"
-reason = "blocks the async executor thread; use an async networking primitive"
+reason = "blocks the async executor thread, so use an async networking primitive"
 
 [[disallowed-methods]]
 path = "std::net::UdpSocket::bind"
-reason = "blocks the async executor thread; use an async networking primitive"
+reason = "blocks the async executor thread, so use an async networking primitive"
 
 [[disallowed-methods]]
 path = "std::fs::read"
-reason = "blocks the async executor thread; use async filesystem I/O or spawn_blocking"
+reason = "blocks the async executor thread, so use async filesystem I/O or spawn_blocking"
 
 [[disallowed-methods]]
 path = "std::fs::read_to_string"
-reason = "blocks the async executor thread; use async filesystem I/O or spawn_blocking"
+reason = "blocks the async executor thread, so use async filesystem I/O or spawn_blocking"
 
 [[disallowed-methods]]
 path = "std::fs::write"
-reason = "blocks the async executor thread; use async filesystem I/O or spawn_blocking"
+reason = "blocks the async executor thread, so use async filesystem I/O or spawn_blocking"
 
 [[disallowed-methods]]
 path = "std::fs::metadata"
-reason = "blocks the async executor thread; use async filesystem I/O or spawn_blocking"
+reason = "blocks the async executor thread, so use async filesystem I/O or spawn_blocking"
 
 [[disallowed-methods]]
 path = "std::fs::symlink_metadata"
-reason = "blocks the async executor thread; use async filesystem I/O or spawn_blocking"
+reason = "blocks the async executor thread, so use async filesystem I/O or spawn_blocking"
 
 [[disallowed-methods]]
 path = "std::fs::read_dir"
-reason = "blocks the async executor thread; use async filesystem I/O or spawn_blocking"
+reason = "blocks the async executor thread, so use async filesystem I/O or spawn_blocking"
 
 [[disallowed-methods]]
 path = "std::fs::create_dir"
-reason = "blocks the async executor thread; use async filesystem I/O or spawn_blocking"
+reason = "blocks the async executor thread, so use async filesystem I/O or spawn_blocking"
 
 [[disallowed-methods]]
 path = "std::fs::create_dir_all"
-reason = "blocks the async executor thread; use async filesystem I/O or spawn_blocking"
+reason = "blocks the async executor thread, so use async filesystem I/O or spawn_blocking"
 
 [[disallowed-methods]]
 path = "std::fs::remove_file"
-reason = "blocks the async executor thread; use async filesystem I/O or spawn_blocking"
+reason = "blocks the async executor thread, so use async filesystem I/O or spawn_blocking"
 
 [[disallowed-methods]]
 path = "std::fs::remove_dir"
-reason = "blocks the async executor thread; use async filesystem I/O or spawn_blocking"
+reason = "blocks the async executor thread, so use async filesystem I/O or spawn_blocking"
 
 [[disallowed-methods]]
 path = "std::fs::remove_dir_all"
-reason = "blocks the async executor thread; use async filesystem I/O or spawn_blocking"
+reason = "blocks the async executor thread, so use async filesystem I/O or spawn_blocking"
 
 [[disallowed-methods]]
 path = "std::fs::rename"
-reason = "blocks the async executor thread; use async filesystem I/O or spawn_blocking"
+reason = "blocks the async executor thread, so use async filesystem I/O or spawn_blocking"
 
 [[disallowed-methods]]
 path = "std::fs::copy"
-reason = "blocks the async executor thread; use async filesystem I/O or spawn_blocking"
+reason = "blocks the async executor thread, so use async filesystem I/O or spawn_blocking"
 
 [[disallowed-methods]]
 path = "std::fs::File::open"
-reason = "blocks the async executor thread; use async filesystem I/O or spawn_blocking"
+reason = "blocks the async executor thread, so use async filesystem I/O or spawn_blocking"
 
 [[disallowed-methods]]
 path = "std::fs::File::create"
-reason = "blocks the async executor thread; use async filesystem I/O or spawn_blocking"
+reason = "blocks the async executor thread, so use async filesystem I/O or spawn_blocking"
 
 [[disallowed-methods]]
 path = "std::fs::OpenOptions::open"
-reason = "blocks the async executor thread; use async filesystem I/O or spawn_blocking"
+reason = "blocks the async executor thread, so use async filesystem I/O or spawn_blocking"
 
 [[disallowed-methods]]
 path = "std::sync::mpsc::channel"
-reason = "unbounded channel lacks backpressure; use a bounded async channel"
+reason = "unbounded channel lacks backpressure, so use a bounded async channel"
 
 [[disallowed-methods]]
 path = "tokio::sync::mpsc::unbounded_channel"
-reason = "unbounded channel lacks backpressure; use a bounded channel"
+reason = "unbounded channel lacks backpressure, so use a bounded channel"
 allow-invalid = true
 
 [[disallowed-methods]]
 path = "futures::channel::mpsc::unbounded"
-reason = "unbounded channel lacks backpressure; use a bounded channel"
+reason = "unbounded channel lacks backpressure, so use a bounded channel"
 allow-invalid = true
 
 [[disallowed-methods]]
 path = "async_channel::unbounded"
-reason = "unbounded channel lacks backpressure; use a bounded channel"
+reason = "unbounded channel lacks backpressure, so use a bounded channel"
 allow-invalid = true

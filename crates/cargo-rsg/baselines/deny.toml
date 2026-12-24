@@ -1,5 +1,5 @@
 # Starter cargo-deny configuration scaffolded by `cargo rsg init --with-deny`.
-# Consumer-owned: customize freely; `cargo rsg sync` will not overwrite this file.
+# Consumer-owned file. Customize freely, and `cargo rsg sync` will not overwrite it.
 
 [advisories]
 version = 2
