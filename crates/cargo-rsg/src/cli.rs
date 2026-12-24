@@ -4,8 +4,9 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
+use crate::check::{CheckOptions, CheckReport, OutputFormat, run_check};
 use crate::reconcile::{ChangeKind, InitOptions, ReconcileReport, SyncOptions, run_init, run_sync};
 
 /// Unified Rust style guide guardrail CLI.
@@ -30,7 +31,7 @@ pub enum Command {
     /// Reconcile managed configs, profile blocks, and workflow refs to the installed version.
     Sync(SyncArgs),
     /// Run the full Universal Core and Domain Profile verification pipeline.
-    Check,
+    Check(CheckArgs),
     /// Print the offline agent contract tailored to this repository's active profiles.
     Contract,
 }
@@ -61,6 +62,27 @@ pub struct SyncArgs {
     /// Allow modifying managed files that have uncommitted git changes.
     #[arg(long)]
     pub allow_dirty: bool,
+    /// Path to workspace directory or `Cargo.toml` (defaults to current directory).
+    #[arg(long, value_name = "PATH")]
+    pub manifest_path: Option<PathBuf>,
+}
+
+/// Output format flag for `cargo rsg check`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum CheckFormatArg {
+    /// Human-readable terminal diagnostics.
+    #[default]
+    Human,
+    /// Machine-readable JSON output.
+    Json,
+}
+
+/// Arguments for `cargo rsg check`.
+#[derive(Debug, Args)]
+pub struct CheckArgs {
+    /// Diagnostic output format (`human` or `json`).
+    #[arg(long, value_enum, default_value_t = CheckFormatArg::Human)]
+    pub format: CheckFormatArg,
     /// Path to workspace directory or `Cargo.toml` (defaults to current directory).
     #[arg(long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
@@ -98,7 +120,8 @@ pub fn run() -> ExitCode {
     match cli.command {
         Command::Init(args) => handle_init(args),
         Command::Sync(args) => handle_sync(args),
-        Command::Check | Command::Contract => {
+        Command::Check(args) => handle_check(args),
+        Command::Contract => {
             eprintln!("cargo-rsg: subcommand not yet implemented in this release");
             ExitCode::FAILURE
         }
@@ -144,6 +167,76 @@ fn handle_sync(args: SyncArgs) -> ExitCode {
             eprintln!("cargo-rsg sync failed: {err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn handle_check(args: CheckArgs) -> ExitCode {
+    let target = args.manifest_path.unwrap_or_else(|| PathBuf::from("."));
+    let format = match args.format {
+        CheckFormatArg::Human => OutputFormat::Human,
+        CheckFormatArg::Json => OutputFormat::Json,
+    };
+    let options = CheckOptions { format };
+
+    match run_check(&target, &options) {
+        Ok(report) => {
+            match format {
+                OutputFormat::Human => print_check_human(&report),
+                OutputFormat::Json => match serde_json::to_string_pretty(&report) {
+                    Ok(json) => println!("{json}"),
+                    Err(err) => {
+                        eprintln!("cargo-rsg check failed to serialize JSON: {err}");
+                        return ExitCode::FAILURE;
+                    }
+                },
+            }
+            if report.passed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Err(err) => {
+            eprintln!("cargo-rsg check failed: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn print_check_human(report: &CheckReport) {
+    if !report.exempt_crates.is_empty() {
+        println!("exempt crates ({}):", report.exempt_crates.len());
+        for exempt in &report.exempt_crates {
+            println!("  - {}: {}", exempt.name, exempt.reason);
+        }
+    }
+
+    for diag in &report.diagnostics {
+        println!("error[{}]: {}", diag.rule, diag.message);
+        if let Some(path) = &diag.path {
+            if let Some(line) = diag.line {
+                println!("  --> {}:{line}", path.display());
+            } else {
+                println!("  --> {}", path.display());
+            }
+        }
+        if let Some(help) = &diag.help {
+            println!("  help: {help}");
+        }
+    }
+
+    if report.passed {
+        println!("cargo-rsg check: passed (0 errors)");
+    } else {
+        println!(
+            "cargo-rsg check: failed ({} error{})",
+            report.diagnostics.len(),
+            if report.diagnostics.len() == 1 {
+                ""
+            } else {
+                "s"
+            }
+        );
     }
 }
 
