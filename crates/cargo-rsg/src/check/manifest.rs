@@ -126,7 +126,7 @@ fn check_integration_test_targets(ws: &WorkspaceInfo, diagnostics: &mut Vec<Diag
                 line: None,
                 crate_name: Some(member.name.clone()),
                 message: format!(
-                    "crate `{}` has {} integration test targets ({}); at most 1 is permitted",
+                    "crate `{}` has {} integration test targets ({}). At most 1 is permitted",
                     member.name,
                     test_targets.len(),
                     test_targets.join(", ")
@@ -210,7 +210,7 @@ fn check_default_features(
                     line: None,
                     crate_name: Some(member.name.clone()),
                     message: format!(
-                        "runtime dependency `{display_name}` in crate `{}` enables default features; set `default-features = false`",
+                        "runtime dependency `{display_name}` in crate `{}` enables default features. Set `default-features = false`",
                         member.name
                     ),
                     help: Some(

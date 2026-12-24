@@ -1,12 +1,16 @@
-//! Configuration, profile, and manifest guardrail verification for `cargo rsg check`.
+//! Configuration, profile, manifest, source-tree, and AST guardrail verification for `cargo rsg check`.
 
+mod ast;
 mod config;
+mod diff;
 mod engine;
 mod manifest;
 mod profiles;
+mod source;
 mod types;
 
 pub use engine::run_check;
 pub use types::{
-    CheckError, CheckOptions, CheckReport, Diagnostic, ExemptCrateReport, OutputFormat, Severity,
+    CheckError, CheckOptions, CheckReport, Diagnostic, DiffSummary, ExemptCrateReport,
+    LargeFileHint, OutputFormat, Severity, SuppressionAudit, SuppressionEntry, SuppressionKind,
 };

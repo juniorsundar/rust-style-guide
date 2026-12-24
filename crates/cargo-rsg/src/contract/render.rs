@@ -116,7 +116,7 @@ pub fn render_contract(target: &Path, options: &ContractOptions) -> Result<Strin
 
     if used_fallback {
         out.push_str(
-            "\nNote: outside an initialized repository; showing Universal Core only. Use --profile <name> or --all to include Domain Profiles.\n",
+            "\nRunning outside an initialized repository, showing Universal Core only. Use --profile <name> or --all to include Domain Profiles.\n",
         );
     }
 

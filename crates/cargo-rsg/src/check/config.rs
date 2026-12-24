@@ -193,7 +193,7 @@ fn check_toolchain_channel(
             line: None,
             crate_name: None,
             message: format!(
-                "toolchain channel `{channel}` is floating or non-semver; must be a pinned `X.Y.Z` stable release"
+                "toolchain channel `{channel}` is floating or non-semver. Pin an `X.Y.Z` stable release"
             ),
             help: Some(format!("pin `channel = \"{min_channel}\"` or newer")),
         });
@@ -527,7 +527,7 @@ pub(crate) fn verify_clippy_file(
             crate_name,
             message: format!(
                 "`clippy.toml` drifted from expected baseline: {}",
-                drift_reasons.join("; ")
+                drift_reasons.join(", ")
             ),
             help: Some("run `cargo rsg sync` to reconcile `clippy.toml`".to_owned()),
         });

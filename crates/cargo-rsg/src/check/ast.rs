@@ -1,0 +1,614 @@
+//! Pure-Rust `syn` AST guardrails and deterministic suppression audit for `cargo rsg check`.
+
+use std::collections::HashSet;
+use std::fs;
+
+use syn::meta::ParseNestedMeta;
+use syn::spanned::Spanned;
+use syn::visit::{self, Visit};
+use syn::{Attribute, File, ImplItemFn, Item, ItemFn, ItemMacro, ItemMod, Lit, Meta, Path};
+
+use crate::check::source::{SourceFileEntry, TargetRootKind};
+use crate::check::types::{
+    CheckError, Diagnostic, LargeFileHint, Severity, SuppressionAudit, SuppressionEntry,
+    SuppressionKind,
+};
+use crate::workspace::WorkspaceInfo;
+
+/// Line-count threshold above which a non-blocking large-file hint is emitted.
+const LARGE_FILE_LINE_THRESHOLD: usize = 500;
+
+/// Lint groups forbidden in `#[allow(...)]` and `#[expect(...)]` attributes.
+const BANNED_LINT_GROUPS: &[&str] = &[
+    "warnings",
+    "clippy::all",
+    "clippy::pedantic",
+    "clippy::restriction",
+];
+
+/// Run AST guardrails, collect the suppression audit, and record large-file hints.
+pub(crate) fn check_ast_and_audit(
+    ws: &WorkspaceInfo,
+    files: &[SourceFileEntry],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<(SuppressionAudit, Vec<LargeFileHint>), CheckError> {
+    let allow_ignored: HashSet<&str> = ws
+        .metadata
+        .allow_ignored_tests
+        .iter()
+        .map(String::as_str)
+        .collect();
+
+    let mut audit = SuppressionAudit::default();
+    let mut large_files = Vec::new();
+
+    for entry in files {
+        let content = fs::read_to_string(&entry.abs_path).map_err(|source| CheckError::Io {
+            path: entry.abs_path.clone(),
+            source,
+        })?;
+
+        let syntax = match syn::parse_file(&content) {
+            Ok(file) => file,
+            Err(err) => {
+                diagnostics.push(Diagnostic {
+                    rule: "ast.parse-error".to_owned(),
+                    severity: Severity::Error,
+                    path: Some(entry.rel_path.clone()),
+                    line: Some(err.span().start().line),
+                    crate_name: Some(entry.crate_name.clone()),
+                    message: format!("failed to parse Rust syntax: {err}"),
+                    help: None,
+                });
+                continue;
+            }
+        };
+
+        if is_out_dir_include_file(&syntax) {
+            continue;
+        }
+
+        let line_count = content.lines().count();
+        if line_count > LARGE_FILE_LINE_THRESHOLD {
+            large_files.push(LargeFileHint {
+                path: entry.rel_path.clone(),
+                crate_name: entry.crate_name.clone(),
+                lines: line_count,
+            });
+        }
+
+        check_logic_free_parent(entry, &syntax, diagnostics);
+        check_crate_root_suppressions(entry, &syntax, diagnostics);
+
+        let mut visitor = AstVisitor {
+            entry,
+            allow_ignored: &allow_ignored,
+            in_test_scope: entry.is_test_tree,
+            in_feature_gate: false,
+            mod_path: Vec::new(),
+            diagnostics,
+            audit: &mut audit,
+        };
+        visitor.visit_file(&syntax);
+    }
+
+    audit.production.sort();
+    audit.test.sort();
+    large_files.sort();
+    Ok((audit, large_files))
+}
+
+fn check_logic_free_parent(
+    entry: &SourceFileEntry,
+    syntax: &File,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    if entry.target_root == TargetRootKind::ProcMacro {
+        return;
+    }
+
+    let is_multi_file_lib_root =
+        entry.target_root == TargetRootKind::Lib && !entry.is_single_file_crate;
+    let is_parent_module =
+        entry.target_root != TargetRootKind::Bin && has_external_child_mod(syntax);
+    if !is_multi_file_lib_root && !is_parent_module {
+        return;
+    }
+
+    for item in &syntax.items {
+        let allowed = match item {
+            Item::Mod(item_mod) => item_mod.content.is_none(),
+            Item::Use(_) | Item::ExternCrate(_) => true,
+            Item::Macro(item_macro) => is_out_dir_include_macro(item_macro),
+            _ => false,
+        };
+        if !allowed {
+            diagnostics.push(Diagnostic {
+                rule: "ast.logic-free-parent".to_owned(),
+                severity: Severity::Error,
+                path: Some(entry.rel_path.clone()),
+                line: Some(item.span().start().line),
+                crate_name: Some(entry.crate_name.clone()),
+                message: "parent module or library root contains executable logic or definitions"
+                    .to_owned(),
+                help: Some(
+                    "Keep parent modules limited to attributes, `mod`, `use`/`pub use`, `extern crate`, and doc comments."
+                        .to_owned(),
+                ),
+            });
+        }
+    }
+}
+
+fn has_external_child_mod(syntax: &File) -> bool {
+    syntax
+        .items
+        .iter()
+        .any(|item| matches!(item, Item::Mod(item_mod) if item_mod.content.is_none()))
+}
+
+fn check_crate_root_suppressions(
+    entry: &SourceFileEntry,
+    syntax: &File,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    if !entry.target_root.is_crate_root() {
+        return;
+    }
+
+    for attr in &syntax.attrs {
+        let mut parsed = Vec::new();
+        extract_suppressions(attr, false, &mut parsed);
+        for sup in parsed {
+            let kind = match sup.kind {
+                SuppressionKind::Expect => "expect",
+                SuppressionKind::Allow => "allow",
+            };
+            diagnostics.push(Diagnostic {
+                rule: "ast.crate-root-suppression".to_owned(),
+                severity: Severity::Error,
+                path: Some(entry.rel_path.clone()),
+                line: Some(sup.line),
+                crate_name: Some(entry.crate_name.clone()),
+                message: format!(
+                    "crate-root `#![{kind}({})]` suppression is forbidden",
+                    sup.lints.join(", ")
+                ),
+                help: Some(
+                    "Scope `#[expect(..., reason = \"...\")]` to the narrowest item or statement instead of the crate root."
+                        .to_owned(),
+                ),
+            });
+        }
+    }
+}
+
+fn is_out_dir_include_file(syntax: &File) -> bool {
+    !syntax.items.is_empty()
+        && syntax.items.iter().all(
+            |item| matches!(item, Item::Macro(item_macro) if is_out_dir_include_macro(item_macro)),
+        )
+}
+
+fn is_out_dir_include_macro(item_macro: &ItemMacro) -> bool {
+    if !item_macro.mac.path.is_ident("include") {
+        return false;
+    }
+    let tokens = item_macro.mac.tokens.to_string();
+    tokens.contains("OUT_DIR")
+}
+
+struct ParsedSuppression {
+    kind: SuppressionKind,
+    lints: Vec<String>,
+    reason: Option<String>,
+    line: usize,
+    cfg_test_gated: bool,
+}
+
+struct AstVisitor<'a> {
+    entry: &'a SourceFileEntry,
+    allow_ignored: &'a HashSet<&'a str>,
+    in_test_scope: bool,
+    in_feature_gate: bool,
+    mod_path: Vec<String>,
+    diagnostics: &'a mut Vec<Diagnostic>,
+    audit: &'a mut SuppressionAudit,
+}
+
+impl AstVisitor<'_> {
+    fn record_attribute(&mut self, attr: &Attribute) {
+        let mut parsed = Vec::new();
+        extract_suppressions(attr, false, &mut parsed);
+        for sup in parsed {
+            for lint in &sup.lints {
+                if BANNED_LINT_GROUPS.contains(&lint.as_str()) {
+                    self.diagnostics.push(Diagnostic {
+                        rule: "ast.lint-group-suppression".to_owned(),
+                        severity: Severity::Error,
+                        path: Some(self.entry.rel_path.clone()),
+                        line: Some(sup.line),
+                        crate_name: Some(self.entry.crate_name.clone()),
+                        message: format!("lint-group suppression `{lint}` is forbidden"),
+                        help: Some(
+                            "Suppress only the specific lint with `#[expect(lint_name, reason = \"...\")]`."
+                                .to_owned(),
+                        ),
+                    });
+                }
+            }
+
+            let target_bucket = if self.in_test_scope || sup.cfg_test_gated {
+                &mut self.audit.test
+            } else {
+                &mut self.audit.production
+            };
+            target_bucket.push(SuppressionEntry {
+                path: self.entry.rel_path.clone(),
+                line: sup.line,
+                crate_name: self.entry.crate_name.clone(),
+                kind: sup.kind,
+                lints: sup.lints,
+                reason: sup.reason,
+            });
+        }
+    }
+
+    fn check_ignore_attr(&mut self, fn_name: &str, attrs: &[Attribute]) {
+        let ignore_attr = attrs.iter().find(|attr| attr.path().is_ident("ignore"));
+        let Some(ignore_attr) = ignore_attr else {
+            return;
+        };
+
+        let feature_gated = self.in_feature_gate || attrs_have_feature_gate(attrs);
+        if feature_gated || self.is_ignore_allowlisted(fn_name) {
+            return;
+        }
+
+        self.diagnostics.push(Diagnostic {
+            rule: "ast.unapproved-ignore".to_owned(),
+            severity: Severity::Error,
+            path: Some(self.entry.rel_path.clone()),
+            line: Some(ignore_attr.span().start().line),
+            crate_name: Some(self.entry.crate_name.clone()),
+            message: format!("unapproved `#[ignore]` on test `{fn_name}`"),
+            help: Some(
+                "Gate expensive tests behind `#[cfg(feature = \"...\")]` or list the test in `allow-ignored-tests`."
+                    .to_owned(),
+            ),
+        });
+    }
+
+    fn is_ignore_allowlisted(&self, fn_name: &str) -> bool {
+        if self.allow_ignored.contains(fn_name) {
+            return true;
+        }
+        if !self.mod_path.is_empty() {
+            let qualified = format!("{}::{fn_name}", self.mod_path.join("::"));
+            if self.allow_ignored.contains(qualified.as_str()) {
+                return true;
+            }
+            let crate_qualified = format!("{}::{qualified}", self.entry.crate_name);
+            if self.allow_ignored.contains(crate_qualified.as_str()) {
+                return true;
+            }
+        }
+        let crate_bare = format!("{}::{fn_name}", self.entry.crate_name);
+        self.allow_ignored.contains(crate_bare.as_str())
+    }
+}
+
+impl<'ast> Visit<'ast> for AstVisitor<'_> {
+    fn visit_attribute(&mut self, attr: &'ast Attribute) {
+        self.record_attribute(attr);
+        visit::visit_attribute(self, attr);
+    }
+
+    fn visit_item_mod(&mut self, item_mod: &'ast ItemMod) {
+        let prev_test = self.in_test_scope;
+        let prev_feature = self.in_feature_gate;
+        if attrs_have_cfg_test(&item_mod.attrs) {
+            self.in_test_scope = true;
+        }
+        if attrs_have_feature_gate(&item_mod.attrs) {
+            self.in_feature_gate = true;
+        }
+        self.mod_path.push(item_mod.ident.to_string());
+        visit::visit_item_mod(self, item_mod);
+        self.mod_path.pop();
+        self.in_test_scope = prev_test;
+        self.in_feature_gate = prev_feature;
+    }
+
+    fn visit_item_fn(&mut self, item_fn: &'ast ItemFn) {
+        let prev_test = self.in_test_scope;
+        let prev_feature = self.in_feature_gate;
+        if attrs_have_cfg_test(&item_fn.attrs) || attrs_have_test_attr(&item_fn.attrs) {
+            self.in_test_scope = true;
+        }
+        if attrs_have_feature_gate(&item_fn.attrs) {
+            self.in_feature_gate = true;
+        }
+        self.check_ignore_attr(&item_fn.sig.ident.to_string(), &item_fn.attrs);
+        visit::visit_item_fn(self, item_fn);
+        self.in_test_scope = prev_test;
+        self.in_feature_gate = prev_feature;
+    }
+
+    fn visit_impl_item_fn(&mut self, item_fn: &'ast ImplItemFn) {
+        let prev_test = self.in_test_scope;
+        let prev_feature = self.in_feature_gate;
+        if attrs_have_cfg_test(&item_fn.attrs) || attrs_have_test_attr(&item_fn.attrs) {
+            self.in_test_scope = true;
+        }
+        if attrs_have_feature_gate(&item_fn.attrs) {
+            self.in_feature_gate = true;
+        }
+        self.check_ignore_attr(&item_fn.sig.ident.to_string(), &item_fn.attrs);
+        visit::visit_impl_item_fn(self, item_fn);
+        self.in_test_scope = prev_test;
+        self.in_feature_gate = prev_feature;
+    }
+
+    fn visit_item(&mut self, item: &'ast Item) {
+        let prev_test = self.in_test_scope;
+        let prev_feature = self.in_feature_gate;
+        if let Some(attrs) = item_attrs(item) {
+            if attrs_have_cfg_test(attrs) {
+                self.in_test_scope = true;
+            }
+            if attrs_have_feature_gate(attrs) {
+                self.in_feature_gate = true;
+            }
+        }
+        visit::visit_item(self, item);
+        self.in_test_scope = prev_test;
+        self.in_feature_gate = prev_feature;
+    }
+}
+
+fn item_attrs(item: &Item) -> Option<&[Attribute]> {
+    match item {
+        Item::Const(node) => Some(&node.attrs),
+        Item::Enum(node) => Some(&node.attrs),
+        Item::ExternCrate(node) => Some(&node.attrs),
+        Item::Fn(node) => Some(&node.attrs),
+        Item::ForeignMod(node) => Some(&node.attrs),
+        Item::Impl(node) => Some(&node.attrs),
+        Item::Macro(node) => Some(&node.attrs),
+        Item::Mod(node) => Some(&node.attrs),
+        Item::Static(node) => Some(&node.attrs),
+        Item::Struct(node) => Some(&node.attrs),
+        Item::Trait(node) => Some(&node.attrs),
+        Item::TraitAlias(node) => Some(&node.attrs),
+        Item::Type(node) => Some(&node.attrs),
+        Item::Union(node) => Some(&node.attrs),
+        Item::Use(node) => Some(&node.attrs),
+        _ => None,
+    }
+}
+
+fn extract_suppressions(attr: &Attribute, cfg_test_gated: bool, out: &mut Vec<ParsedSuppression>) {
+    let line = attr.span().start().line;
+    if attr.path().is_ident("allow") {
+        if let Some(sup) =
+            parse_suppression_meta(attr, SuppressionKind::Allow, line, cfg_test_gated)
+        {
+            out.push(sup);
+        }
+    } else if attr.path().is_ident("expect") {
+        if let Some(sup) =
+            parse_suppression_meta(attr, SuppressionKind::Expect, line, cfg_test_gated)
+        {
+            out.push(sup);
+        }
+    } else if attr.path().is_ident("cfg_attr") {
+        parse_cfg_attr_suppressions(attr, line, cfg_test_gated, out);
+    }
+}
+
+fn parse_suppression_meta(
+    attr: &Attribute,
+    kind: SuppressionKind,
+    line: usize,
+    cfg_test_gated: bool,
+) -> Option<ParsedSuppression> {
+    let mut lints = Vec::new();
+    let mut reason = None;
+
+    if attr
+        .parse_nested_meta(|meta| {
+            if meta.path.is_ident("reason") {
+                if let Ok(value) = meta.value()
+                    && let Ok(Lit::Str(lit_str)) = value.parse::<Lit>()
+                {
+                    reason = Some(lit_str.value());
+                }
+            } else {
+                lints.push(path_to_string(&meta.path));
+            }
+            Ok(())
+        })
+        .is_err()
+        && lints.is_empty()
+    {
+        return None;
+    }
+
+    if lints.is_empty() {
+        return None;
+    }
+
+    Some(ParsedSuppression {
+        kind,
+        lints,
+        reason,
+        line,
+        cfg_test_gated,
+    })
+}
+
+fn parse_cfg_attr_suppressions(
+    attr: &Attribute,
+    line: usize,
+    cfg_test_gated: bool,
+    out: &mut Vec<ParsedSuppression>,
+) {
+    let Meta::List(list) = &attr.meta else {
+        return;
+    };
+    let mut is_first = true;
+    let mut test_gated = cfg_test_gated;
+
+    let parsed_ok = list
+        .parse_nested_meta(|meta| {
+            if is_first {
+                is_first = false;
+                if meta_contains_ident(&meta, "test") {
+                    test_gated = true;
+                }
+                return Ok(());
+            }
+
+            let kind = if meta.path.is_ident("allow") {
+                Some(SuppressionKind::Allow)
+            } else if meta.path.is_ident("expect") {
+                Some(SuppressionKind::Expect)
+            } else {
+                None
+            };
+
+            if let Some(kind) = kind {
+                let mut lints = Vec::new();
+                let mut reason = None;
+                let inner_ok = meta
+                    .parse_nested_meta(|inner| {
+                        if inner.path.is_ident("reason") {
+                            if let Ok(value) = inner.value()
+                                && let Ok(Lit::Str(lit_str)) = value.parse::<Lit>()
+                            {
+                                reason = Some(lit_str.value());
+                            }
+                        } else {
+                            lints.push(path_to_string(&inner.path));
+                        }
+                        Ok(())
+                    })
+                    .is_ok();
+                if (inner_ok || !lints.is_empty()) && !lints.is_empty() {
+                    out.push(ParsedSuppression {
+                        kind,
+                        lints,
+                        reason,
+                        line,
+                        cfg_test_gated: test_gated,
+                    });
+                }
+            }
+            Ok(())
+        })
+        .is_ok();
+    let _ = parsed_ok;
+}
+
+fn meta_contains_ident(meta: &ParseNestedMeta<'_>, target: &str) -> bool {
+    if meta.path.is_ident(target) {
+        return true;
+    }
+    let mut found = false;
+    if meta
+        .parse_nested_meta(|nested| {
+            if meta_contains_ident(&nested, target) {
+                found = true;
+            }
+            Ok(())
+        })
+        .is_ok()
+    {
+        return found;
+    }
+    found
+}
+
+fn attrs_have_cfg_test(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        if !attr.path().is_ident("cfg") {
+            return false;
+        }
+        let mut found = false;
+        if attr
+            .parse_nested_meta(|meta| {
+                if meta_contains_ident(&meta, "test") {
+                    found = true;
+                }
+                Ok(())
+            })
+            .is_ok()
+        {
+            return found;
+        }
+        found
+    })
+}
+
+fn attrs_have_feature_gate(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        if !attr.path().is_ident("cfg") {
+            return false;
+        }
+        let mut found = false;
+        if attr
+            .parse_nested_meta(|meta| {
+                if meta_has_feature(&meta) {
+                    found = true;
+                }
+                Ok(())
+            })
+            .is_ok()
+        {
+            return found;
+        }
+        found
+    })
+}
+
+fn meta_has_feature(meta: &ParseNestedMeta<'_>) -> bool {
+    if meta.path.is_ident("feature") {
+        if let Ok(value) = meta.value()
+            && value.parse::<Lit>().is_ok()
+        {
+            return true;
+        }
+        return true;
+    }
+    let mut found = false;
+    if meta
+        .parse_nested_meta(|nested| {
+            if meta_has_feature(&nested) {
+                found = true;
+            }
+            Ok(())
+        })
+        .is_ok()
+    {
+        return found;
+    }
+    found
+}
+
+fn attrs_have_test_attr(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path()
+            .segments
+            .last()
+            .is_some_and(|seg| seg.ident == "test")
+    })
+}
+
+fn path_to_string(path: &Path) -> String {
+    path.segments
+        .iter()
+        .map(|seg| seg.ident.to_string())
+        .collect::<Vec<_>>()
+        .join("::")
+}

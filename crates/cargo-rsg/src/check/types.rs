@@ -23,6 +23,8 @@ pub enum OutputFormat {
 pub struct CheckOptions {
     /// Desired diagnostic output format.
     pub format: OutputFormat,
+    /// Optional git ref used to report touched workspace crates.
+    pub diff_base: Option<String>,
 }
 
 /// Severity level of a `cargo rsg check` diagnostic.
@@ -65,6 +67,65 @@ pub struct ExemptCrateReport {
     pub reason: String,
 }
 
+/// Attribute kind for a recorded lint suppression.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SuppressionKind {
+    /// `#[expect(...)]` or `#![expect(...)]`.
+    Expect,
+    /// `#[allow(...)]` or `#![allow(...)]`.
+    Allow,
+}
+
+/// Single recorded `#[expect]` or `#[allow]` suppression for the audit summary.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct SuppressionEntry {
+    /// Workspace-relative file path containing the attribute.
+    pub path: PathBuf,
+    /// 1-based line number of the attribute.
+    pub line: usize,
+    /// Cargo package name owning the file.
+    pub crate_name: String,
+    /// Whether the attribute is `expect` or `allow`.
+    pub kind: SuppressionKind,
+    /// Lint names listed in the attribute.
+    pub lints: Vec<String>,
+    /// Optional `reason = "..."` string from the attribute.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Deterministic Production versus Test suppression audit summary.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct SuppressionAudit {
+    /// Active suppressions found in production code.
+    pub production: Vec<SuppressionEntry>,
+    /// Active suppressions found in test, bench, or example code.
+    pub test: Vec<SuppressionEntry>,
+}
+
+/// Non-blocking informational hint for a large Rust source file.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct LargeFileHint {
+    /// Workspace-relative file path.
+    pub path: PathBuf,
+    /// Cargo package name owning the file.
+    pub crate_name: String,
+    /// Total line count of the file.
+    pub lines: usize,
+}
+
+/// Non-blocking informational summary of crates touched relative to `--diff-base`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DiffSummary {
+    /// Git reference passed to `--diff-base`.
+    pub base_ref: String,
+    /// Sorted, deduplicated workspace member crate names touched by the diff.
+    pub touched_crates: Vec<String>,
+    /// Total number of changed files reported by git diff.
+    pub touched_files: usize,
+}
+
 /// Aggregated result of running `cargo rsg check`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CheckReport {
@@ -74,6 +135,13 @@ pub struct CheckReport {
     pub passed: bool,
     /// Crates skipped from member-level enforcement due to `exempt-crates`.
     pub exempt_crates: Vec<ExemptCrateReport>,
+    /// Deterministic Production versus Test suppression audit summary.
+    pub suppressions: SuppressionAudit,
+    /// Non-blocking large-file hints.
+    pub large_files: Vec<LargeFileHint>,
+    /// Optional touched-crate summary when `--diff-base` is provided.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diff_summary: Option<DiffSummary>,
     /// Ordered list of guardrail diagnostics.
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -99,6 +167,15 @@ pub enum CheckError {
     /// Failed to parse JSON output from `cargo metadata`.
     #[error("failed to parse `cargo metadata` JSON: {0}")]
     MetadataJson(#[from] serde_json::Error),
+    /// Failed to spawn `git diff` for `--diff-base`.
+    #[error("failed to invoke `git diff`: {0}")]
+    GitSpawn(#[source] std::io::Error),
+    /// `git diff` exited with a non-zero status.
+    #[error("`git diff` failed: {stderr}")]
+    GitFailed {
+        /// Captured stderr output from git.
+        stderr: String,
+    },
     /// Filesystem read failed.
     #[error("I/O error on `{path}`: {source}")]
     Io {

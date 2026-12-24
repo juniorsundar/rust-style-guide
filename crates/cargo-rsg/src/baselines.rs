@@ -75,7 +75,7 @@ pub enum ProfileError {
         name: String,
     },
     /// Profile name is not recognized.
-    #[error("unknown profile `{name}`; supported profiles are: library, async")]
+    #[error("unknown profile `{name}`. Supported profiles are library and async")]
     Unknown {
         /// Unknown profile name supplied by the user or manifest.
         name: String,

@@ -101,6 +101,9 @@ pub struct CheckArgs {
     /// Diagnostic output format (`human` or `json`).
     #[arg(long, value_enum, default_value_t = CheckFormatArg::Human)]
     pub format: CheckFormatArg,
+    /// Git ref used to report touched workspace crates.
+    #[arg(long, value_name = "REF")]
+    pub diff_base: Option<String>,
     /// Path to workspace directory or `Cargo.toml` (defaults to current directory).
     #[arg(long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
@@ -211,7 +214,10 @@ fn handle_check(args: CheckArgs) -> ExitCode {
         CheckFormatArg::Human => OutputFormat::Human,
         CheckFormatArg::Json => OutputFormat::Json,
     };
-    let options = CheckOptions { format };
+    let options = CheckOptions {
+        format,
+        diff_base: args.diff_base,
+    };
 
     match run_check(&target, &options) {
         Ok(report) => {
@@ -260,6 +266,29 @@ fn print_check_human(report: &CheckReport) {
         }
     }
 
+    print_suppression_audit_human(report);
+
+    if !report.large_files.is_empty() {
+        println!("large file hints ({}):", report.large_files.len());
+        for hint in &report.large_files {
+            println!("  - {} ({} lines)", hint.path.display(), hint.lines);
+        }
+    }
+
+    if let Some(diff) = &report.diff_summary {
+        println!(
+            "diff base {}: {} file(s), {} crate(s) touched ({})",
+            diff.base_ref,
+            diff.touched_files,
+            diff.touched_crates.len(),
+            if diff.touched_crates.is_empty() {
+                "none".to_owned()
+            } else {
+                diff.touched_crates.join(", ")
+            }
+        );
+    }
+
     if report.passed {
         println!("cargo-rsg check: passed (0 errors)");
     } else {
@@ -273,6 +302,45 @@ fn print_check_human(report: &CheckReport) {
             }
         );
     }
+}
+
+fn print_suppression_audit_human(report: &CheckReport) {
+    let prod = &report.suppressions.production;
+    let test = &report.suppressions.test;
+    println!(
+        "suppression audit: {} production, {} test",
+        prod.len(),
+        test.len()
+    );
+    if !prod.is_empty() {
+        println!("  production:");
+        for entry in prod {
+            print_suppression_entry_human(entry);
+        }
+    }
+    if !test.is_empty() {
+        println!("  test:");
+        for entry in test {
+            print_suppression_entry_human(entry);
+        }
+    }
+}
+
+fn print_suppression_entry_human(entry: &crate::check::SuppressionEntry) {
+    let kind = match entry.kind {
+        crate::check::SuppressionKind::Expect => "expect",
+        crate::check::SuppressionKind::Allow => "allow",
+    };
+    let lints = entry.lints.join(", ");
+    let reason = entry
+        .reason
+        .as_deref()
+        .map_or_else(|| "no reason".to_owned(), |text| format!("reason: {text}"));
+    println!(
+        "    - {}:{} #[{kind}({lints})] ({reason})",
+        entry.path.display(),
+        entry.line
+    );
 }
 
 fn print_report(report: &ReconcileReport) {
