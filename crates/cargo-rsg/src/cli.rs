@@ -1,9 +1,12 @@
 //! Command-line interface for `cargo-rsg` (invoked directly or as `cargo rsg`).
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
+
+use crate::reconcile::{ChangeKind, InitOptions, ReconcileReport, SyncOptions, run_init, run_sync};
 
 /// Unified Rust style guide guardrail CLI.
 #[derive(Debug, Parser)]
@@ -23,13 +26,44 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Initialize a repository with Universal Core configs and metadata.
-    Init,
+    Init(InitArgs),
     /// Reconcile managed configs, profile blocks, and workflow refs to the installed version.
-    Sync,
+    Sync(SyncArgs),
     /// Run the full Universal Core and Domain Profile verification pipeline.
     Check,
     /// Print the offline agent contract tailored to this repository's active profiles.
     Contract,
+}
+
+/// Arguments for `cargo rsg init`.
+#[derive(Debug, Args)]
+pub struct InitArgs {
+    /// Domain Profile to enable (repeatable: `library`, `async`).
+    #[arg(long = "profile", value_name = "PROFILE")]
+    pub profiles: Vec<String>,
+    /// Seed explicit reason-bearing `exempt-crates` entries for existing members.
+    #[arg(long)]
+    pub ratchet: bool,
+    /// Scaffold a consumer-owned starter `deny.toml` if one does not already exist.
+    #[arg(long)]
+    pub with_deny: bool,
+    /// Path to workspace directory or `Cargo.toml` (defaults to current directory).
+    #[arg(long, value_name = "PATH")]
+    pub manifest_path: Option<PathBuf>,
+}
+
+/// Arguments for `cargo rsg sync`.
+#[derive(Debug, Args)]
+pub struct SyncArgs {
+    /// Preview planned changes without modifying any files on disk.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Allow modifying managed files that have uncommitted git changes.
+    #[arg(long)]
+    pub allow_dirty: bool,
+    /// Path to workspace directory or `Cargo.toml` (defaults to current directory).
+    #[arg(long, value_name = "PATH")]
+    pub manifest_path: Option<PathBuf>,
 }
 
 /// Parse CLI arguments from an iterator, stripping Cargo's injected `"rsg"` subcommand token.
@@ -62,9 +96,74 @@ pub fn run() -> ExitCode {
     };
 
     match cli.command {
-        Command::Init | Command::Sync | Command::Check | Command::Contract => {
-            eprintln!("cargo-rsg: subcommand not yet implemented in bootstrap release");
+        Command::Init(args) => handle_init(args),
+        Command::Sync(args) => handle_sync(args),
+        Command::Check | Command::Contract => {
+            eprintln!("cargo-rsg: subcommand not yet implemented in this release");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn handle_init(args: InitArgs) -> ExitCode {
+    let target = args.manifest_path.unwrap_or_else(|| PathBuf::from("."));
+    let options = InitOptions {
+        profiles: args.profiles,
+        ratchet: args.ratchet,
+        with_deny: args.with_deny,
+    };
+
+    match run_init(&target, &options) {
+        Ok(report) => {
+            print_report(&report);
+            if let Some(snippet) = &report.agent_snippet {
+                println!("\nAdd this pointer to your repository's AGENTS.md:\n\n{snippet}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("cargo-rsg init failed: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn handle_sync(args: SyncArgs) -> ExitCode {
+    let target = args.manifest_path.unwrap_or_else(|| PathBuf::from("."));
+    let options = SyncOptions {
+        dry_run: args.dry_run,
+        allow_dirty: args.allow_dirty,
+    };
+
+    match run_sync(&target, &options) {
+        Ok(report) => {
+            print_report(&report);
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("cargo-rsg sync failed: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn print_report(report: &ReconcileReport) {
+    if report.changes.is_empty() {
+        println!("cargo-rsg: all managed files are up to date.");
+        return;
+    }
+
+    let prefix = if report.dry_run { "[dry-run] " } else { "" };
+    for change in &report.changes {
+        let verb = match change.kind {
+            ChangeKind::Create => "create",
+            ChangeKind::Update => "update",
+            ChangeKind::Delete => "delete",
+        };
+        println!(
+            "{prefix}{verb} {} ({})",
+            change.path.display(),
+            change.reason
+        );
     }
 }

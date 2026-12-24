@@ -1,7 +1,5 @@
-//! Offline integration test suite for `cargo-rsg`.
+//! Bootstrap CLI, embedded baseline, and workspace discovery integration tests.
 
-use std::fs;
-use std::path::Path;
 use std::process::Command;
 
 use cargo_rsg::baselines::{
@@ -11,9 +9,7 @@ use cargo_rsg::baselines::{
 use cargo_rsg::workspace::{DiscoveryError, discover_workspace};
 use tempfile::TempDir;
 
-fn cargo_rsg_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_cargo-rsg")
-}
+use crate::support::{cargo_rsg_bin, write_file};
 
 #[test]
 fn cli_direct_and_cargo_subcommand_version_and_help() {
@@ -280,12 +276,4 @@ profiles = ["{bad_profile}"]
             other => panic!("unexpected error variant: {other:?}"),
         }
     }
-}
-
-fn write_file(root: &Path, rel: &str, content: &str) {
-    let path = root.join(rel);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).expect("create parent dirs");
-    }
-    fs::write(path, content).expect("write fixture file");
 }

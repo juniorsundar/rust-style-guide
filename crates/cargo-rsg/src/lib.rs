@@ -3,4 +3,5 @@
 
 pub mod baselines;
 pub mod cli;
+pub mod reconcile;
 pub mod workspace;
