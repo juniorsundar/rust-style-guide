@@ -1,0 +1,5 @@
+# Canonical rustfmt overrides for Edition 2024 projects (rustfmt 1.11.0-stable / Rust 1.100.1).
+
+style_edition = "2024"
+newline_style = "Unix"
+use_field_init_shorthand = true

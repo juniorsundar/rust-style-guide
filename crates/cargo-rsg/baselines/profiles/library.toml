@@ -1,0 +1,15 @@
+# Declarative `library` Domain Profile overlay.
+# Strictly monotonic over Universal Core; applies only to `lib` targets in mixed packages.
+
+name = "library"
+targets = ["lib"]
+crate-root-deny-lints = [
+    "missing_docs",
+    "missing_debug_implementations",
+    "unreachable_pub",
+    "clippy::print_stdout",
+    "clippy::print_stderr",
+    "clippy::exit",
+]
+feature-matrix-check = true
+semver-checks = true
