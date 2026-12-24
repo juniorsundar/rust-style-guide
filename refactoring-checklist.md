@@ -16,13 +16,13 @@ Work incrementally and keep CI green after every step. Enabling `[workspace.lint
 
 ## Pre-merge review checklist
 
-Run through these checks before opening a pull request or finishing an agent-authored change. For a shorter standalone list, see [Agent contract](agent-contract.md).
+Run through these checks before opening a pull request. For a shorter standalone list, see [Agent contract](agent-contract.md).
 
 - Did this routine feature stay inside one crate, or does a new crate meet an observable trigger in [Crates and workspaces](crates-and-workspaces.md)?
 - Did the code extend an existing domain module, avoiding grab-bags, parallel duplicates, and ticket-named files ([Modules and layout](modules-and-layout.md), [Naming and types](naming-and-types.md))?
 - Are `lib.rs` and parent modules still free of business logic, with generated code and `#[cfg]` gates isolated ([Modules and layout](modules-and-layout.md))?
 - Are new errors typed appropriately for libraries vs. binaries, and are there zero new `.unwrap()`, `panic!()`, `todo!()`, or `unreachable!()` calls in non-test code ([Errors and panics](errors-and-panics.md))?
 - Are inputs borrowed before cloning, locks dropped before `.await`, and any `unsafe` blocks backed by `#[expect(unsafe_code, reason = "...")]` and a `// SAFETY:` comment ([Code and concurrency](code-and-concurrency.md))?
-- Do new integration tests live under `tests/integration/` with `pub(crate)` helpers in `support.rs`, avoiding extra top-level `tests/*.rs` binaries ([Tests and tooling](tests-and-tooling.md))?
+- Are new integration tests placed under `tests/integration/` with `pub(crate)` helpers in `support.rs`, avoiding extra top-level `tests/*.rs` binaries ([Tests and tooling](tests-and-tooling.md))?
 - Do comments explain only non-obvious constraints or intent, and were stale comments updated or removed ([Documentation](documentation.md))?
 - Do `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items`, `cargo test --workspace`, `cargo test --doc`, and `python3 scripts/check-structure.py` pass cleanly ([Tests and tooling](tests-and-tooling.md))?

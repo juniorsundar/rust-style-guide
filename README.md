@@ -1,6 +1,6 @@
 # Rust style guide
 
-A style and structure guide for large Rust projects. Machine-checked formatting, lint, and naming checks live in config files and scripts so CI runs them automatically. The markdown guides cover architecture, API design, and judgment calls.
+A style and structure guide for large Rust projects. Machine-checked formatting, lint, and naming checks are defined in config files and scripts so CI runs them automatically. The markdown guides cover architecture, API design, and judgment calls.
 
 Start with [Agent contract](agent-contract.md) for a one-page summary with links into each section.
 
@@ -35,7 +35,7 @@ Copy these files into a project root to enforce formatting, complexity limits, p
 Design rules in this guide serve three goals in priority order.
 
 1. Readability. A reader can follow the code without jumping across unrelated files.
-2. Comprehensibility. Directory names and file names tell you where code lives before you open it.
+2. Comprehensibility. Directory names and file names tell you where code belongs before you open it.
 3. Compilability. Small edits recompile as little of the workspace as possible.
 
 One practical constraint guides workspace design. Routine bug fixes and small features should fit inside a single crate. Cross-crate changes should stay rare, limited to thin proc-macro crates or additive changes to a shared leaf crate.

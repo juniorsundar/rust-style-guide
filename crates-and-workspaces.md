@@ -14,7 +14,7 @@ You **MUST** introduce a new crate only when at least one of these observable co
 
 | Condition | Why it needs a crate |
 | --- | --- |
-| Proc macros | Rust requires `proc-macro = true` targets to live in their own crate. Keep `macro_rules!` in the main crate. |
+| Proc macros | Rust requires `proc-macro = true` targets to be in their own crate. Keep `macro_rules!` in the main crate. |
 | Shared across two or more targets today | Two or more binaries or deployable packages in the workspace already need the same code. |
 | Independent release or publish cycle | The code ships on crates.io or an internal registry on its own version line. |
 | Measured compile bottleneck | `cargo build --timings` confirms a heavy, slow-changing subsystem dominates incremental rebuilds. |

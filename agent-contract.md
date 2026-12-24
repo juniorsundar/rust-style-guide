@@ -2,7 +2,7 @@
 
 Back to [README](README.md).
 
-A one-page summary of non-negotiable rules for coding agents and reviewers. Follow the links for rationale, exceptions, and code examples.
+A one-page summary of non-negotiable rules for contributors and reviewers. Follow the links for rationale, exceptions, and code examples.
 
 ## Workspace and crate boundaries
 
