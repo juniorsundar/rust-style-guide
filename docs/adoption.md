@@ -8,17 +8,16 @@ Back to [README](../README.md) · [Agent contract](../agent-contract.md) · [Phi
 
 ### Prebuilt static releases
 
-Tagged releases on `juniorsundar/rust-style-guide` publish prebuilt archives and `SHA256SUMS.txt` for three targets.
+Tagged releases on `juniorsundar/rust-style-guide` publish prebuilt archives and `SHA256SUMS.txt` for two Linux targets.
 
 - `x86_64-unknown-linux-musl`
 - `aarch64-unknown-linux-musl`
-- `aarch64-apple-darwin`
 
 Download the archive matching your platform and target version `vX.Y.Z` from GitHub Releases, verify its checksum against `SHA256SUMS.txt`, and place `cargo-rsg` on your `PATH`.
 
 ### Source fallback
 
-On other platforms or when building from source, install the tagged release directly with Cargo.
+On macOS, other platforms, or when building from source, install the tagged release directly with Cargo.
 
 ```bash
 cargo install --git https://github.com/juniorsundar/rust-style-guide --tag v0.1.0 --locked cargo-rsg
