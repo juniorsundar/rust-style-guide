@@ -9,7 +9,7 @@ use std::process::{Command, Output};
 use serde_json::Value;
 use tempfile::TempDir;
 
-use crate::support::{cargo_rsg_bin, run_rsg, write_file};
+use crate::support::{cargo_rsg_bin, run_rsg, run_rsg_without_tool, write_file};
 
 fn run_rsg_with_path(dir: &Path, args: &[&str], prepend_bin: &Path) -> Output {
     let existing = env::var_os("PATH").unwrap_or_default();
@@ -243,4 +243,137 @@ fn ci_mode_locked_and_optional_tools_via_path_stubs() {
         .filter_map(|diag| diag["rule"].as_str())
         .collect();
     assert!(rules.contains(&"pipeline.cargo-deny"));
+}
+
+fn test_stage_status(dir: &Path) -> String {
+    let output = run_rsg(dir, &["check", "--format", "json"]);
+    let json: Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
+    json["stages"]
+        .as_array()
+        .expect("stages")
+        .iter()
+        .find(|stage| stage["name"] == "test")
+        .and_then(|stage| stage["status"].as_str())
+        .expect("test stage status")
+        .to_owned()
+}
+
+#[test]
+fn binary_only_crate_passes_the_test_stage_and_still_runs_its_tests() {
+    let tmp = TempDir::new().expect("tempdir");
+    write_file(
+        tmp.path(),
+        "Cargo.toml",
+        "[package]\nname = \"bin-only\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+    );
+    write_file(tmp.path(), "src/main.rs", "//! Demo.\n\nfn main() {}\n");
+    assert!(run_rsg(tmp.path(), &["init"]).status.success());
+    assert!(run_rsg(tmp.path(), &["check"]).status.success());
+
+    write_file(
+        tmp.path(),
+        "src/main.rs",
+        "//! Demo.\n\nfn main() {}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn fails() {\n        assert_eq!(1, 2);\n    }\n}\n",
+    );
+    assert_eq!(test_stage_status(tmp.path()), "failed");
+}
+
+#[test]
+fn doctests_of_members_beside_a_root_package_run_in_the_test_stage() {
+    let tmp = TempDir::new().expect("tempdir");
+    write_file(
+        tmp.path(),
+        "Cargo.toml",
+        "[workspace]\nmembers = [\".\", \"crates/member\"]\nresolver = \"3\"\n\n[package]\nname = \"root-pkg\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+    );
+    write_file(tmp.path(), "src/lib.rs", "//! Root package.\n");
+    write_file(
+        tmp.path(),
+        "crates/member/Cargo.toml",
+        "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+    );
+    let member_lib = |value: u32| {
+        format!(
+            "//! Member.\n\n/// Return one.\n///\n/// ```\n/// assert_eq!(member::one(), {value});\n/// ```\npub fn one() -> u32 {{\n    1\n}}\n"
+        )
+    };
+    write_file(tmp.path(), "crates/member/src/lib.rs", &member_lib(1));
+    assert!(run_rsg(tmp.path(), &["init"]).status.success());
+    assert_eq!(test_stage_status(tmp.path()), "passed");
+
+    write_file(tmp.path(), "crates/member/src/lib.rs", &member_lib(2));
+    assert_eq!(test_stage_status(tmp.path()), "failed");
+}
+
+#[test]
+fn semver_checks_follow_the_publish_setting_inherited_from_the_workspace() {
+    for (publish, expected_run) in [("false", false), ("true", true)] {
+        let tmp = TempDir::new().expect("tempdir");
+        write_file(
+            tmp.path(),
+            "Cargo.toml",
+            &format!(
+                "[workspace]\nmembers = [\"crates/lib\"]\nresolver = \"3\"\n\n[workspace.package]\npublish = {publish}\n"
+            ),
+        );
+        write_file(
+            tmp.path(),
+            "crates/lib/Cargo.toml",
+            "[package]\nname = \"inherits\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish.workspace = true\n\n[package.metadata.rust-style-guide]\nprofiles = [\"library\"]\n",
+        );
+        write_file(tmp.path(), "crates/lib/src/lib.rs", "//! Library.\n");
+        assert!(run_rsg(tmp.path(), &["init"]).status.success());
+        let locked = Command::new("cargo")
+            .args(["generate-lockfile"])
+            .current_dir(tmp.path())
+            .status()
+            .expect("generate Cargo.lock");
+        assert!(locked.success());
+
+        let stubs = TempDir::new().expect("stub bin dir");
+        let log_file = tmp.path().join("semver.log");
+        write_stub(
+            stubs.path(),
+            "cargo-semver-checks",
+            &format!("#!/bin/sh\necho run >> \"{}\"\n", log_file.display()),
+        );
+        let output = run_rsg_with_path(tmp.path(), &["check", "--ci"], stubs.path());
+        assert!(
+            output.status.success(),
+            "publish = {publish}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert_eq!(log_file.exists(), expected_run, "publish = {publish}");
+    }
+}
+
+#[test]
+fn semver_checks_are_optional_but_their_failures_block() {
+    let tmp = TempDir::new().expect("tempdir");
+    init_library_fixture(tmp.path(), false);
+    let locked = Command::new("cargo")
+        .args(["generate-lockfile"])
+        .current_dir(tmp.path())
+        .status()
+        .expect("generate Cargo.lock");
+    assert!(locked.success());
+
+    let args = ["check", "--ci", "--format", "json"];
+    let missing = run_rsg_without_tool(tmp.path(), &args, "cargo-semver-checks");
+    let report = String::from_utf8_lossy(&missing.stdout);
+    assert!(missing.status.success(), "{report}");
+    assert!(
+        report.contains("cargo-semver-checks is not installed") && report.contains("demo-lib"),
+        "the skipped check must be reported: {report}"
+    );
+
+    let stubs = TempDir::new().expect("stub bin dir");
+    write_stub(
+        stubs.path(),
+        "cargo-semver-checks",
+        "#!/bin/sh\necho 'major change' >&2\nexit 1\n",
+    );
+    let failing = run_rsg_with_path(tmp.path(), &args, stubs.path());
+    assert!(!failing.status.success());
+    assert!(String::from_utf8_lossy(&failing.stdout).contains("pipeline.cargo-semver-checks"));
 }

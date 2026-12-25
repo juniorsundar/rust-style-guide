@@ -20,6 +20,7 @@ const WORKSPACE_METADATA_KEYS: &[&str] = &[
     "allow-ignored-tests",
     "allow-dyn-trait",
     "clippy",
+    "clippy-checks",
 ];
 
 /// Whether `cargo rsg init` should seed `exempt-crates` ratcheting entries.

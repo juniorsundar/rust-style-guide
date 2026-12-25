@@ -268,50 +268,46 @@ pub(crate) fn run_doc_stage(
     }
 }
 
-/// Run Stage 5 (`cargo test --workspace` and `cargo test --doc`).
+/// Run Stage 5 (`cargo test --workspace`, which also runs the documentation tests of every library).
 pub(crate) fn run_test_stage(
     ws: &WorkspaceInfo,
     options: &CheckOptions,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> StageResult {
-    let mut ws_args = vec!["test", "--workspace"];
-    let mut doc_args = vec!["test", "--doc"];
+    let mut args = vec!["test", "--workspace"];
     if options.ci {
-        ws_args.push("--locked");
-        doc_args.push("--locked");
+        args.push("--locked");
     }
 
-    let mut failed = false;
-    if let ToolOutcome::Failed(output) = run_tool(&ws.workspace_root, "cargo", &ws_args, &[]) {
-        failed = true;
-        diagnostics.push(stage_diagnostic(
+    let failure = match run_tool(&ws.workspace_root, "cargo", &args, &[]) {
+        ToolOutcome::Passed => None,
+        ToolOutcome::Failed(output) => Some(stage_diagnostic(
             "pipeline.test",
             format!("cargo test --workspace failed: {output}"),
-            "Fix failing unit and integration tests.",
-        ));
-    }
-    if let ToolOutcome::Failed(output) = run_tool(&ws.workspace_root, "cargo", &doc_args, &[]) {
-        failed = true;
-        diagnostics.push(stage_diagnostic(
+            "Fix failing unit, integration, and documentation tests.",
+        )),
+        ToolOutcome::Missing => Some(stage_diagnostic(
             "pipeline.test",
-            format!("cargo test --doc failed: {output}"),
-            "Fix failing documentation tests.",
-        ));
-    }
+            "cargo binary was unavailable on PATH".to_owned(),
+            "Ensure Cargo is installed on PATH.",
+        )),
+    };
+
+    let (status, detail) = if failure.is_some() {
+        (
+            StageStatus::Failed,
+            Some("workspace or doc tests failed".to_owned()),
+        )
+    } else {
+        (StageStatus::Passed, None)
+    };
+    diagnostics.extend(failure);
 
     StageResult {
         stage: 5,
         name: "test".to_owned(),
-        status: if failed {
-            StageStatus::Failed
-        } else {
-            StageStatus::Passed
-        },
-        detail: if failed {
-            Some("workspace or doc tests failed".to_owned())
-        } else {
-            None
-        },
+        status,
+        detail,
     }
 }
 
@@ -323,7 +319,7 @@ pub(crate) fn run_ci_tools_stage(
 ) -> Result<StageResult, CheckError> {
     let mut failed = run_deny_checks(ws, diagnostics)?;
 
-    if run_semver_checks(ws, diagnostics)? {
+    if run_semver_checks(ws, diagnostics, advisory_notes)? {
         failed = true;
     }
 
@@ -356,16 +352,19 @@ pub(crate) fn run_ci_tools_stage(
     })
 }
 
+/// Run `cargo-semver-checks` for publishable `library` crates, or note that it was skipped.
 fn run_semver_checks(
     ws: &WorkspaceInfo,
     diagnostics: &mut Vec<Diagnostic>,
+    advisory_notes: &mut Vec<String>,
 ) -> Result<bool, CheckError> {
     let mut failed = false;
+    let mut skipped = Vec::new();
     for member in &ws.members {
         if member.is_exempt || !member.profiles.contains(&Profile::Library) {
             continue;
         }
-        if !is_publishable(&member.manifest_path)? {
+        if !is_publishable(ws, &member.manifest_path)? {
             continue;
         }
         let args = ["check-release", "--package", member.name.as_str()];
@@ -382,18 +381,14 @@ fn run_semver_checks(
                     "Resolve SemVer compatibility issues or bump the major version.",
                 ));
             }
-            ToolOutcome::Missing => {
-                failed = true;
-                diagnostics.push(stage_diagnostic(
-                    "pipeline.cargo-semver-checks",
-                    format!(
-                        "cargo-semver-checks is required for publishable library `{}` in --ci mode",
-                        member.name
-                    ),
-                    "Install cargo-semver-checks and ensure it is on PATH.",
-                ));
-            }
+            ToolOutcome::Missing => skipped.push(member.name.as_str()),
         }
+    }
+    if !skipped.is_empty() {
+        advisory_notes.push(format!(
+            "cargo-semver-checks is not installed, so SemVer compatibility was not checked for: {}",
+            skipped.join(", ")
+        ));
     }
     Ok(failed)
 }
@@ -571,23 +566,40 @@ fn has_cargo_features(manifest_path: &Path) -> Result<bool, CheckError> {
         .is_some_and(|features| !features.is_empty()))
 }
 
-fn is_publishable(manifest_path: &Path) -> Result<bool, CheckError> {
-    let table = read_manifest_toml(manifest_path)?;
-    let Some(publish) = table
+fn is_publishable(ws: &WorkspaceInfo, manifest_path: &Path) -> Result<bool, CheckError> {
+    let manifest = read_manifest_toml(manifest_path)?;
+    let publish = manifest
         .get("package")
-        .and_then(toml::Value::as_table)
-        .and_then(|pkg| pkg.get("publish"))
-    else {
-        return Ok(true);
-    };
+        .and_then(|package| package.get("publish"));
+    let is_inherited = publish
+        .and_then(|value| value.get("workspace"))
+        .and_then(toml::Value::as_bool)
+        == Some(true);
+    if !is_inherited {
+        return Ok(publish_value_allows_release(publish));
+    }
+
+    let root_manifest = read_manifest_toml(&ws.workspace_root.join("Cargo.toml"))?;
+    let inherited = root_manifest
+        .get("workspace")
+        .and_then(|workspace| workspace.get("package"))
+        .and_then(|package| package.get("publish"));
+    Ok(publish_value_allows_release(inherited))
+}
+
+/// Cargo publishes by default, so only `false` and an empty registry list forbid a release.
+fn publish_value_allows_release(publish: Option<&toml::Value>) -> bool {
     match publish {
-        toml::Value::Boolean(flag) => Ok(*flag),
-        toml::Value::Array(registries) => Ok(!registries.is_empty()),
-        toml::Value::String(_)
-        | toml::Value::Integer(_)
-        | toml::Value::Float(_)
-        | toml::Value::Datetime(_)
-        | toml::Value::Table(_) => Ok(true),
+        Some(toml::Value::Boolean(flag)) => *flag,
+        Some(toml::Value::Array(registries)) => !registries.is_empty(),
+        None
+        | Some(
+            toml::Value::String(_)
+            | toml::Value::Integer(_)
+            | toml::Value::Float(_)
+            | toml::Value::Datetime(_)
+            | toml::Value::Table(_),
+        ) => true,
     }
 }
 
