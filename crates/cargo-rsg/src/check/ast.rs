@@ -363,6 +363,7 @@ impl AstVisitor<'_> {
             .entry(self.entry.crate_name.clone())
             .or_insert_with(|| (self.entry.rel_path.clone(), line));
     }
+
     fn record_attribute(&mut self, attr: &Attribute) {
         let mut parsed = Vec::new();
         extract_suppressions(attr, false, &mut parsed);
@@ -695,24 +696,34 @@ fn meta_contains_ident(meta: &ParseNestedMeta<'_>, target: &str) -> bool {
         return true;
     }
     if meta.path.is_ident("not") {
+        if meta.input.peek(syn::token::Paren) {
+            let _ = meta.input.parse::<proc_macro2::Group>();
+        }
+        return false;
+    }
+    if meta.input.peek(syn::Token![=]) {
+        let _ = meta
+            .value()
+            .and_then(syn::parse::ParseBuffer::parse::<syn::Expr>);
         return false;
     }
     let mut found = false;
-    if meta
-        .parse_nested_meta(|nested| {
-            if meta_contains_ident(&nested, target) {
-                found = true;
-            }
-            Ok(())
-        })
-        .is_ok()
+    if meta.input.peek(syn::token::Paren)
+        && meta
+            .parse_nested_meta(|nested| {
+                if meta_contains_ident(&nested, target) {
+                    found = true;
+                }
+                Ok(())
+            })
+            .is_ok()
     {
         return found;
     }
     found
 }
 
-fn attrs_have_cfg_test(attrs: &[Attribute]) -> bool {
+pub(crate) fn attrs_have_cfg_test(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
         if !attr.path().is_ident("cfg") {
             return false;
