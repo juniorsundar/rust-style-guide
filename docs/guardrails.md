@@ -2,13 +2,13 @@
 
 Back to [README](../README.md) · [Agent contract](../agent-contract.md) · [Philosophy](philosophy.md) · [Domain profiles](profiles.md) · [Adoption](adoption.md)
 
-This catalog lists every machine-enforced Deterministic Guardrail in the Universal Core. Each check exits non-zero in local runs (`cargo rsg check`) and CI, backed by positive and negative tests. Profile-specific additions are documented in [Domain profiles](profiles.md), and installation and workflow wiring are in [Adoption](adoption.md).
+This page lists every Deterministic Guardrail in the Universal Core. When a check fails, `cargo rsg check` exits non-zero, both locally and in CI. The checks are tested on code they should accept and code they should reject. See [Domain profiles](profiles.md) for the checks that profiles add, and [Adoption](adoption.md) for installation and CI setup.
 
 ## Which code the rules see
 
-`cargo-rsg` reads every `.rs` file under `src/`, `tests/`, `benches/`, and `examples/` of each non-exempt crate. It also follows `mod` declarations, including `#[path]`, from every library, proc-macro, binary, test, benchmark, and example target, so a file is checked wherever it lives. Build scripts are not checked. Directory names are checked only inside those four directories.
+`cargo-rsg` reads every `.rs` file under `src/`, `tests/`, `benches/`, and `examples/` of each non-exempt crate. It also follows `mod` declarations, including `#[path]`, from every library, proc-macro, binary, test, benchmark, and example target, so files in other directories are checked too. Build scripts are not checked. Directory names are checked only inside those four directories.
 
-Many rules apply to production code only. Cargo's targets decide which code that is, wherever the file sits.
+Many rules apply to production code only. Which code that is depends on the Cargo targets that compile the file. The directory only matters when no target does.
 
 - A file is production code when a library, proc-macro, or binary target compiles it, even from `tests/` or `examples/`.
 - A file is test code when only test, benchmark, or example targets reach it, or only a `#[cfg(test)]` declaration does.
@@ -19,7 +19,7 @@ Many rules apply to production code only. Cargo's targets decide which code that
 
 The Universal Core keeps two lint levels in `[workspace.lints]`.
 
-- `deny` enforces hard invariants even during plain `cargo clippy` and IDE (`rust-analyzer`) sessions. Rules default to `deny` instead of `forbid` so narrow local exceptions (such as an isolated `unsafe` FFI wrapper) stay possible under the anti-evasion policy below.
+- `deny` enforces hard invariants even during plain `cargo clippy` and IDE (`rust-analyzer`) sessions. Rules use `deny` because `forbid` would rule out the narrow local exceptions (such as an isolated `unsafe` FFI wrapper) that the anti-evasion policy below allows.
 - `warn` marks refactoring and hygiene signals (`pedantic`, `too_many_lines`, `cognitive_complexity`, and similar lints) that do not block mid-edit iteration locally, while still failing `cargo rsg check` and CI because both pass `-D warnings`.
 
 ## 1. Compiler (`rustc`) and `rustdoc` lints
@@ -48,7 +48,7 @@ Rustdoc is verified with `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-
 | Lint | Level | Notes |
 | --- | --- | --- |
 | `clippy::all` | `warn` (`priority = -1`) | Core correctness and style baseline |
-| `clippy::pedantic` | `warn` (`priority = -1`) | High-signal refactoring and clarity baseline |
+| `clippy::pedantic` | `warn` (`priority = -1`) | Refactoring and clarity baseline |
 | `clippy::module_name_repetitions` | `allow` | Avoids fighting domain-specific type names |
 | `clippy::missing_errors_doc` | `allow` | Prevents boilerplate doc debt on obvious `Result` APIs |
 | `clippy::missing_panics_doc` | `allow` | Prevents boilerplate doc debt |
@@ -152,7 +152,7 @@ All other options stay at `rustfmt` Edition defaults (100-column width, 4-space 
 
 | Rule | What it rejects |
 | --- | --- |
-| `manifest.explicit-publish` | A crate with a library target (including proc-macro) that does not set `publish`. Set `publish = false` or `publish = true`; a registry list and `publish.workspace = true` also count. |
+| `manifest.explicit-publish` | A crate with a library target (including proc-macro) that does not set `publish`. Set `publish = false` or `publish = true`. A registry list and `publish.workspace = true` also count. |
 | `manifest.default-features-enabled` | A runtime dependency that keeps default features on when its `default` feature is not empty. Dev-dependencies, build-dependencies, and names listed in `allow-default-features` are exempt. |
 | `manifest.multiple-integration-tests` | Two or more integration test targets in one crate. Use `tests/integration/main.rs`. |
 | `manifest.workspace-dependency-depth` | A chain of runtime dependencies between workspace members longer than 3 hops (3 edges, 4 crates). |
@@ -225,16 +225,20 @@ The comment is a `//` comment containing a letter or a digit, on the lines direc
 - A test-gated `match` arm whose pattern uses `|` or does not name a test-only variant. Write a unit variant with its enum, such as `Sink::Fake`, because a bare name reads as a binding.
 - A `path` or `cfg` inside a `cfg_attr` whose condition names `test`, including `cfg_attr(not(test), path = "..")`, which swaps a whole module. Under any other condition, an added `cfg` is judged as if written directly.
 
-These stay allowed: `#[cfg(test)]` modules, items, methods, enum variants, and the arms for those variants; `cfg(any(test, feature = ".."))` on an item; and other `cfg_attr` attributes under `test` or `not(test)`, such as `derive` and `expect`.
+These are allowed.
 
-These rules cannot see everything.
+- `#[cfg(test)]` on modules, items, methods, enum variants, and the arms for those variants.
+- `cfg(any(test, feature = ".."))` on an item.
+- Other `cfg_attr` attributes under `test` or `not(test)`, such as `derive` and `expect`.
 
-- A value thrown away in another way: `let _name = f();`, a `match` whose arms are empty, a function of your own that ignores its argument, or `drop` passed as a function (`.map_err(drop)`). A `drop` renamed in another file is missed, and a function of your own named `drop` is mistaken for the standard one.
+The rules do not catch the following.
+
+- A value thrown away in another way, such as `let _name = f();`, a `match` whose arms are empty, a function of your own that ignores its argument, or `drop` passed as a function (`.map_err(drop)`). A `drop` renamed in another file is missed, and a function of your own named `drop` is mistaken for the standard one.
 - `.ok()` outside a discard, such as `record(result.ok());`.
-- Whether the comment gives a good reason.
-- Tests told apart by other means: a Cargo feature that only tests enable, `cfg(debug_assertions)`, an environment variable, or a renamed `cfg!`.
+- A comment that gives a bad reason.
+- Code that detects tests by other means, such as a Cargo feature that only tests enable, `cfg(debug_assertions)`, an environment variable, or a renamed `cfg!`.
 - An allowed `#[cfg(test)]` item that changes what production code resolves to, such as a `use` that shadows a glob import, or an inherent method that takes priority over a trait method.
-- Test-only variants are recognised by name, so an arm for another enum's variant of the same name passes.
+- A test-gated arm for a production variant that has the same name as a test-only variant of another enum, because variants are recognised by name.
 
 ### Domain Profiles
 
@@ -273,16 +277,16 @@ The `ast` rules read one file's syntax at a time and have no type information.
 
 ## 5. Four-part anti-evasion policy
 
-Four controls prevent hurried edits from silently weakening guardrails.
+Four controls stop a hurried edit from weakening the guardrails unnoticed.
 
 1. Require reasoned `#[expect]` attributes everywhere, with stale-expect denial. `clippy::allow_attributes`, `clippy::allow_attributes_without_reason`, and `rust::unfulfilled_lint_expectations` are all `deny`. Every suppression must use `#[expect(lint_name, reason = "...")]` and fails once it is no longer needed.
 2. Ban blanket and crate-root escapes. `cargo-rsg` rejects every crate-root `#![allow(...)]` and `#![expect(...)]` outside generated code, apart from the [test-root exception for `disallowed_methods`](profiles.md#blocking-calls-in-tests), and rejects lint-group suppressions (`warnings`, `clippy::all`, `clippy::pedantic`, `clippy::restriction`).
-3. Keep escape hatches local via `deny` instead of `forbid`. Legitimate local exceptions (isolated `unsafe` FFI wrappers, clamped casts, or blocking-pool calls) stay scoped to the smallest possible item or expression with an explicit reason.
+3. Keep exceptions local. Lints use `deny`, which a local `#[expect]` can override. An exception (an isolated `unsafe` FFI wrapper, a clamped cast, or a blocking-pool call) covers the smallest possible item or expression and gives a reason.
 4. Print a deterministic Production-vs.-Test suppression audit. Every `cargo rsg check` run lists all `#[expect]` and `#[allow]` attributes with their `reason` strings, grouped into Production and Test, along with the `exempt-crates` and `allow-dyn-trait` entries. Suppressions in exempt crates are listed and counted separately.
 
 ## 6. Generated-code exemptions
 
-Generated source files are exempt from style and suppression checks only when included from `OUT_DIR` (standard `build.rs` codegen) or listed in `[workspace.metadata.rust-style-guide] generated-paths` (or `[package.metadata.rust-style-guide] generated-paths` in single-crate repos). A file counts as `OUT_DIR` output when every item in it is an `include!` of an `OUT_DIR` path. Modules declared by a generated file are still checked. Inline magic comments such as `// @generated` are never trusted as an exemption mechanism because they can be fabricated to bypass checks.
+Generated source files are exempt from style and suppression checks only when included from `OUT_DIR` (standard `build.rs` codegen) or listed in `[workspace.metadata.rust-style-guide] generated-paths` (or `[package.metadata.rust-style-guide] generated-paths` in single-crate repos). A file counts as `OUT_DIR` output when every item in it is an `include!` of an `OUT_DIR` path. Modules declared by a generated file are still checked. A comment such as `// @generated` does not exempt a file, because anyone can add one.
 
 ## 7. Informational signals and explicit exclusions
 
@@ -296,7 +300,7 @@ Generated source files are exempt from style and suppression checks only when in
 - `clippy::panic_in_result_fn` and `clippy::expect_used` are excluded because `panic_in_result_fn` flags `assert!` inside `Result`-returning functions, conflicting with our [Philosophy](philosophy.md) permitting targeted internal-invariant assertions (`assert!`, `debug_assert!`, `.expect("invariant")`). `clippy::unwrap_in_result` already flags `Result::unwrap`/`expect` inside `Result`-returning functions.
 - `clippy::indexing_slicing` is excluded from the Universal Core to avoid noisy false positives on idiomatic slice indexing. It is reserved for future high-assurance profiles.
 - A Core-level `std::sync::mpsc::channel` ban is excluded because `disallowed-methods` fires inside `#[cfg(test)]` and mechanical `sync_channel(N)` replacement risks deadlocks in synchronous graphs. It is enforced in the `async` Domain Profile where it is both unbounded and executor-blocking.
-- Hard file-LOC caps, diff blast-radius hard fails, and per-crate suppression budgets are excluded because numeric ceilings encourage gaming the threshold instead of fixing the design.
+- Hard file-LOC caps, diff blast-radius hard fails, and per-crate suppression budgets are excluded because a numeric ceiling can be met without fixing the design.
 - `clippy::let_underscore_must_use` is excluded because Clippy's own help for `unused_result_ok` recommends `let _ =`, which that lint would reject. `cargo-rsg` [requires a comment on the discard](#discards-and-test-branches) instead.
 - `..Default::default()`, raw `*_id` fields, `Deref` on newtypes, and `"x".into()` stay [Judgment Rules](rules/naming-and-types.md), because a syntax check without type information would report too many false positives.
 - The baseline sets nothing under `[workspace.lints.cargo]`. `cargo-rsg` checks workspace lint inheritance itself, and unused dependencies are not gated. `cargo-machete` is available as an optional CI advisory.

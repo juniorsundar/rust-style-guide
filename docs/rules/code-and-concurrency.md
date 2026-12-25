@@ -46,15 +46,15 @@ You **MUST** clone a reference-counted handle as `Arc::clone(&handle)` or `Rc::c
 
 You **SHOULD** write `.to_owned()` to turn a `&str` into a `String`, because it names the operation. Use `.into()` for other target types, such as `PathBuf` or a framework's string type.
 
-Prefer preallocation (`Vec::with_capacity`) and buffer reuse on hot paths. Keep mutable state owned by one struct or task. When you reach for `Arc<Mutex<T>>` across several modules, pause and check whether passing messages or restructuring ownership removes the shared lock.
+Prefer preallocation (`Vec::with_capacity`) and buffer reuse on hot paths. Keep mutable state owned by one struct or task. When you reach for `Arc<Mutex<T>>` across several modules, check whether passing messages or restructuring ownership removes the shared lock.
 
 ## Bounded work
 
-You **MUST** bound work at every external and concurrent boundary with explicit, domain-derived limits.
+You **MUST** bound work at every external and concurrent boundary with limits derived from the domain.
 
-- **MUST NOT** use unbounded queues or channels for untrusted or bursty workloads. Apply explicit capacity limits and backpressure.
-- **MUST NOT** perform untimed network I/O or untimed retry loops. Attach explicit timeouts and retry ceilings derived from the domain budget.
-- **MUST NOT** recurse over untrusted input (such as deeply nested JSON, user-supplied trees, or network packets). Use an explicit stack or an explicit depth limit. Bounded recursion over trusted, fixed-shape data remains allowed.
+- **MUST NOT** use unbounded queues or channels for untrusted or bursty workloads. Set a capacity limit and apply backpressure.
+- **MUST NOT** perform untimed network I/O or untimed retry loops. Set timeouts and a maximum number of retries from the domain budget.
+- **MUST NOT** recurse over untrusted input (such as deeply nested JSON, user-supplied trees, or network packets). Use an explicit stack or a depth limit. Bounded recursion over trusted, fixed-shape data remains allowed.
 
 ## Macros
 
@@ -78,7 +78,7 @@ A crate with an `async fn` or `async` block in production code **MUST** declare 
 
 ## Unsafe code and FFI
 
-`unsafe_code` is set to `deny` across the Universal Core (see [Deterministic guardrails](../guardrails.md)). A crate that genuinely needs FFI, custom allocators, or SIMD can opt in locally on one function or module with `#[expect(unsafe_code, reason = "...")]` while keeping the rest of the crate safe. Crates with zero `unsafe` needs can strengthen to `#![forbid(unsafe_code)]` in `src/lib.rs`.
+`unsafe_code` is set to `deny` across the Universal Core (see [Deterministic guardrails](../guardrails.md)). A crate that needs FFI, custom allocators, or SIMD can opt in locally on one function or module with `#[expect(unsafe_code, reason = "...")]` while keeping the rest of the crate safe. Crates with zero `unsafe` needs can strengthen to `#![forbid(unsafe_code)]` in `src/lib.rs`.
 
 Follow four rules whenever `unsafe` is required.
 

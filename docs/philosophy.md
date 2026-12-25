@@ -2,7 +2,7 @@
 
 Back to [README](../README.md) · [Agent contract](../agent-contract.md) · [Deterministic guardrails](guardrails.md) · [Domain profiles](profiles.md) · [Adoption](adoption.md)
 
-The Philosophy of `rust-style-guide` sets the design values to carry into work before writing code. Concrete design guidance is in Judgment Rules, and machine-enforced checks are in [Deterministic guardrails](guardrails.md).
+The Philosophy of `rust-style-guide` is a set of design values to apply before writing code. The Judgment Rules give concrete guidance, and [Deterministic guardrails](guardrails.md) lists the checks a tool enforces.
 
 ## The Four Cs
 
@@ -22,18 +22,18 @@ Do not restate guarantees that `rustc` already enforces by default. Memory safet
 ### 1. Correctness
 
 1. Encode invariants in types. Use domain newtypes, closed enums, and lightweight typestates so invalid states cannot compile. Avoid primitive obsession and ambiguous boolean flags.
-2. Separate recoverable failure from programming bugs. Return typed `Result` values for external and caller-recoverable failures, and handle every error explicitly. Ban `.unwrap()`, `panic!()`, `todo!()`, `unimplemented!()`, and `unreachable!()` in production. Reserve `assert!`, `debug_assert!`, and `.expect("invariant")` strictly for internal bugs that types cannot cheaply express.
-3. Isolate compiler-blind boundaries. Confine `unsafe`, FFI, async cancellation, and lock boundaries behind small, safe wrappers with explicit `// SAFETY:` invariants and deterministic cleanup. Never hold blocking locks across `.await` or starve async executors.
+2. Separate recoverable failure from programming bugs. Return typed `Result` values for external and caller-recoverable failures, and handle every error explicitly. Ban `.unwrap()`, `panic!()`, `todo!()`, `unimplemented!()`, and `unreachable!()` in production. Reserve `assert!`, `debug_assert!`, and `.expect("invariant")` for internal bugs that types cannot cheaply express.
+3. Isolate compiler-blind boundaries. Confine `unsafe`, FFI, async cancellation, and lock boundaries behind small, safe wrappers with explicit `// SAFETY:` invariants and deterministic cleanup. Do not hold blocking locks across `.await` or starve async executors.
 
 ### 2. Clarity
 
 4. Favor local reasoning. A reader should understand and edit a module without chasing trait hierarchies, proc macros, or grab-bag files (`utils`, `helpers`, `common`). Prefer concrete types, direct control flow, and domain-named modules over speculative abstractions.
 5. Name things honestly and completely. Spell identifiers out with domain terms and explicit units (or typed wrappers like `Duration`). Reject ad-hoc abbreviations and placeholder names, allowing only standard Rust and systems tokens (`id`, `io`, `fmt`, `cfg`, `len`, `buf`, `tx`/`rx`, `fn`).
-6. Reserve comments for intent. Keep comments brief and rare, using them for hidden constraints, non-obvious trade-offs, bug-fix context, and `unsafe` invariants. Never narrate code, keep stale comments, or write design-journal prose in source files.
+6. Reserve comments for intent. Keep comments brief and rare, using them for hidden constraints, non-obvious trade-offs, bug-fix context, and `unsafe` invariants. Do not narrate code, keep stale comments, or write design-journal prose in source files.
 
 ### 3. Confidence
 
-7. Constrain pathways with types before writing tests. Model states, modes, and outcomes as closed enums and domain types so invalid transitions cannot compile. Write tests for the residual observable behavior, state transitions, and external boundaries the compiler cannot prove, avoiding tests that merely mirror the implementation.
+7. Constrain pathways with types before writing tests. Model states, modes, and outcomes as closed enums and domain types so invalid transitions cannot compile. Write tests for the residual observable behavior, state transitions, and external boundaries the compiler cannot prove, and avoid tests that repeat the implementation.
 8. Earn testability through structure. Separate pure decision logic from I/O and side effects so core behavior is directly testable, without speculative single-implementation mock traits. Where an I/O boundary cannot be tested with plain values, unit tests in the same crate may fake it with a `#[cfg(test)]` variant on a closed internal dispatch enum, which production builds compile out. `#[cfg(test)]` branches inside business logic stay banned.
 9. Verify compiler-blind boundaries and negative cases. Test `unsafe` invariants (with Miri where applicable), error paths, rejection paths, and edge cases. A test suite that only exercises happy paths or silences failures gives false confidence.
 
@@ -41,29 +41,29 @@ Do not restate guarantees that `rustc` already enforces by default. Memory safet
 
 10. Ban unbounded work at the boundary. Reject unbounded queues, untimed I/O or retries, and recursion over untrusted input. Require explicit, domain-derived limits and cancellation rules.
 11. Borrow before cloning and size data honestly. Prefer borrowing, preallocation, and reuse over gratuitous `.clone()` calls and hot-path allocation churn. Use fixed-width integers (or domain newtypes) for wire, persisted, and domain data, and keep `usize` for memory indexing.
-12. Make every dependency and crate earn its compile time. Treat dependencies, especially proc macros, as liabilities because twenty lines of `std` beats a micro-crate. Keep routine changes inside a single crate with shallow workspace dependency depth so incremental builds stay fast.
+12. Make every dependency and crate earn its compile time. Treat dependencies, especially proc macros, as liabilities because twenty lines of `std` beat a micro-crate. Keep routine changes inside a single crate with shallow workspace dependency depth so incremental builds stay fast.
 
 ## Design stances
 
 ### Panics and assertions
 
-Model invariants in types first, return `Result` for all fallible or external paths, and keep `.unwrap()`, `panic!()`, `todo!()`, `unimplemented!()`, and `unreachable!()` banned in production. Targeted `assert!`, `debug_assert!`, and `.expect("invariant")` remain permitted strictly for internal programming bugs. Per-function assertion quotas belong in specialized Domain Profiles.
+Model invariants in types first, return `Result` for all fallible or external paths, and keep `.unwrap()`, `panic!()`, `todo!()`, `unimplemented!()`, and `unreachable!()` banned in production. Targeted `assert!`, `debug_assert!`, and `.expect("invariant")` remain permitted for internal programming bugs only. Per-function assertion quotas are left to specialized Domain Profiles.
 
 ### Structural bans over numeric caps
 
 Prefer hard structural bans (no unbounded channels, no untimed I/O or retries, no recursion over untrusted input) over "do only up to N" ceilings that invite arbitrary constants or contorted code written just to pass a threshold. Numeric runtime limits must be domain-derived, and unavoidable size heuristics act as refactoring signals.
 
-### Cheap to write, costly to keep
+### Maintenance cost
 
-Coding agents make writing and rewriting code cheap. Reading, maintaining, and enforcing it are not. Prefer a strict rule that a tool can check over a looser one that needs judgment, even when following it takes more code. Where a rule would need a special case to avoid a rare false alarm, make the rule stricter. The checks are code too, so remove one that costs more to maintain than it protects.
+Coding agents have made code cheap to write and rewrite. Reading and maintaining it still takes time, and so does enforcing rules on it. Prefer a strict rule that a tool can check over a looser one that needs judgment, even when following it takes more code. Where a rule would need a special case to avoid a rare false alarm, make the rule stricter. The checks are code too, so remove one that costs more to maintain than it protects.
 
 ### Allocation, recursion, and integer widths
 
-Idiomatic heap allocation (with a borrow-and-preallocate bias) and bounded recursion over trusted fixed-shape data remain allowed in the Universal Core. Zero-post-init allocation, total recursion bans, and `usize` bans belong in opt-in Domain Profiles.
+Idiomatic heap allocation (with a borrow-and-preallocate bias) and bounded recursion over trusted fixed-shape data remain allowed in the Universal Core. Zero-post-init allocation, total recursion bans, and `usize` bans are left to opt-in Domain Profiles.
 
 ### Library errors
 
-Default to typed `#[non_exhaustive]` error enums in libraries. Opaque error structs (exposing a `kind()` method or predicates, plus optional backtrace capture) are permitted when semver insulation or `Result` size warrants them. Type-erased error crates belong at application and binary boundaries only.
+Default to typed `#[non_exhaustive]` error enums in libraries. Opaque error structs (exposing a `kind()` method or predicates, plus optional backtrace capture) are permitted when semver insulation or `Result` size warrants them. Use type-erased error crates only at application and binary boundaries.
 
 ### Compile-time simplicity
 

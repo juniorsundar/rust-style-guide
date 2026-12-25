@@ -507,10 +507,7 @@ fn check_name(
             line: None,
             crate_name: Some(crate_name.to_owned()),
             message: format!("grab-bag {kind_label} name `{name}` is forbidden"),
-            help: Some(
-                "Name modules after their domain responsibility instead of generic buckets."
-                    .to_owned(),
-            ),
+            help: Some("Name the module after the part of the domain it covers.".to_owned()),
         });
     } else if is_ticket_numbered_name(name) {
         diagnostics.push(Diagnostic {

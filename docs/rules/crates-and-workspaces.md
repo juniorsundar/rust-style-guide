@@ -10,7 +10,7 @@ Splitting a normal application into many tiny crates slows development in Cargo 
 
 ## Crate split criteria
 
-You **MUST** introduce a new crate only when at least one of these observable conditions holds today.
+You **MUST** introduce a new crate only when at least one of these observable conditions is true today.
 
 | Condition | Reason |
 | --- | --- |
@@ -19,7 +19,7 @@ You **MUST** introduce a new crate only when at least one of these observable co
 | Independent release or publish cycle | The code ships on crates.io or an internal registry on its own version line. |
 | Measured compile bottleneck | `cargo build --timings` confirms a heavy, slow-changing subsystem dominates incremental rebuilds. |
 
-When you create a proc-macro crate, keep it as a thin shim that delegates helpers cleanly so edits across the macro crate and its caller stay tiny.
+When you create a proc-macro crate, keep it as a thin shim that delegates to helpers, so that edits to the macro crate and its caller are small.
 
 ## Invalid crate splits
 
@@ -93,20 +93,20 @@ The default Clippy pass builds the workspace with every member's features unifie
 
 - A crate must build on its own, without features that other members switch on for a shared dependency.
 - An optional dependency is off by default.
-- Code sits behind an opt-in Cargo feature.
+- Some code compiles only with an opt-in Cargo feature.
 - The workspace must build with `--no-default-features`.
 
 A `library` crate already gets `--no-default-features` and `--all-features` passes (see [Domain profiles](../profiles.md#library)).
 
 ## Minimum supported Rust version
 
-Set `rust-version` in `[workspace.package]` only when your project deliberately maintains and tests a minimum supported Rust version. Under resolver `3`, Cargo downgrades dependency versions to match `rust-version`, and `clippy::incompatible_msrv` rejects standard library APIs newer than that version. If you pin `rust-version`, test against it in CI (`cargo +<msrv> check --workspace`). If you always build on the pinned toolchain in `rust-toolchain.toml`, omit `rust-version`.
+Set `rust-version` in `[workspace.package]` only when your project maintains and tests a minimum supported Rust version. Under resolver `3`, Cargo downgrades dependency versions to match `rust-version`, and `clippy::incompatible_msrv` rejects standard library APIs newer than that version. If you pin `rust-version`, test against it in CI (`cargo +<msrv> check --workspace`). If you always build on the pinned toolchain in `rust-toolchain.toml`, omit `rust-version`.
 
 ## Dependencies and compile speed
 
 Crate layout is only one part of build speed. Apply these practices to keep incremental builds fast as a project grows.
 
-- **MUST** keep Cargo features additive and positively named (`metrics`, `tls`) so enabling any combination compiles cleanly. Clippy rejects negative names, and `library` crates also get a [feature matrix](../profiles.md#library).
+- **MUST** keep Cargo features additive and positively named (`metrics`, `tls`) so any combination compiles. Clippy rejects negative names, and `library` crates also get a [feature matrix](../profiles.md#library).
 - **SHOULD** check whether a small helper fits in 20 lines of standard library code before pulling in a new crate and its transitive dependencies.
 - **SHOULD** watch proc-macro and heavy generic monomorphization costs. On cold boundaries such as startup wiring, a concrete type or a closed enum avoids deeply nested generic parameters.
 - **SHOULD** audit licenses, advisories, and duplicate dependency versions in CI with `cargo-deny` when a workspace grows large. A crate-local `deny.toml` can also keep a dependency out of one crate (see [Adoption](../adoption.md#dependency-policy-with-denytoml)).

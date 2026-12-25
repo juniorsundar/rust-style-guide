@@ -35,7 +35,7 @@ cargo rsg init [--profile <library|async>]... [--ratchet] [--with-deny]
 
 - Writes pinned baseline metadata (`version = "X.Y.Z"`) into `Cargo.toml` and generates or reconciles managed config files.
 - `--profile <p>` (repeatable) opts the crate into Domain Profiles. In a workspace it applies to every member.
-- `--ratchet` seeds an explicit, reason-bearing `exempt-crates` allowlist for existing workspace members (see [Legacy workspace ratcheting](#5-legacy-workspace-ratcheting)). In a workspace, `--ratchet` leaves member profiles unset even when you pass `--profile`.
+- `--ratchet` adds every existing workspace member to `exempt-crates` with a placeholder reason (see [Legacy workspace ratcheting](#5-legacy-workspace-ratcheting)). In a workspace, `--ratchet` leaves member profiles unset even when you pass `--profile`.
 - `--with-deny` scaffolds a starter consumer-owned `deny.toml` once.
 - Prints a short snippet to paste into `AGENTS.md` pointing to `cargo rsg contract`, `cargo rsg check`, and `cargo rsg sync`.
 - Does not set `publish`. A crate with a library target fails `cargo rsg check` until you add `publish = false` or `publish = true` to its `[package]` table.
@@ -52,12 +52,12 @@ cargo rsg sync [--dry-run] [--allow-dirty]
 - Reconciles `[workspace.lints]` / `[lints]`, `clippy.toml` (root and merged `async` crate-local), `rustfmt.toml`, `rust-toolchain.toml`, and crate-root `rsg:profile-begin`/`end` blocks.
 - Deletes stale managed crate-local `clippy.toml` files and empty profile blocks when profiles are removed.
 - Bumps any `juniorsundar/rust-style-guide/.github/workflows/check.yml@v...` reference under `.github/workflows/`.
-- Adds and updates managed lints but never removes one.
+- Adds and updates managed lints. It does not remove any.
 - Refuses to modify managed files with uncommitted git changes unless `--allow-dirty` is passed. Use `--dry-run` to preview changes.
 
 ### `cargo rsg check`
 
-Run the complete Universal Core and active Domain Profile gate fastest-first.
+Run every Universal Core and active Domain Profile check, fastest first.
 
 ```text
 cargo rsg check [--quick] [--ci] [--fail-fast] [--format json] [--diff-base <ref>]
@@ -76,13 +76,13 @@ A suppression and `exempt-crates` audit summary always runs last. It is reported
 
 | Flag | Effect |
 | --- | --- |
-| `--quick` | Runs stages 1 to 3 and the audit for fast inner-loop iteration, without the extra Clippy passes or the feature matrix, and prints an explicit non-final banner. With `--ci`, the optional tools still run. |
+| `--quick` | Runs stages 1 to 3 and the audit for fast inner-loop iteration, without the extra Clippy passes or the feature matrix, and prints a banner saying that the result is not final. With `--ci`, the optional tools still run. |
 | `--ci` | Adds `--locked` to every Clippy, rustdoc, and test command and runs the [optional tools](#optional-tools-under---ci). |
 | `--fail-fast` | Skips the remaining stages after the first failure. The audit still runs. |
 | `--format json` | Emits machine-readable JSON output. |
 | `--diff-base <ref>` | Adds an informational list of workspace crates touched relative to `<ref>`. |
 
-`check` also prints large-file hints, for production code only. A hint never fails the check. See [informational signals](guardrails.md#7-informational-signals-and-explicit-exclusions) for the threshold.
+`check` also prints large-file hints, for production code only. A hint does not fail the check. See [informational signals](guardrails.md#7-informational-signals-and-explicit-exclusions) for the threshold.
 
 #### Optional tools under `--ci`
 
@@ -92,7 +92,7 @@ A suppression and `exempt-crates` audit summary always runs last. It is reported
 
 ### `cargo rsg contract`
 
-Print the concise Philosophy and contract summary offline, filtered to the repository's active Domain Profiles, annotated with which workspace crates each profile governs, listing any `exempt-crates`, and stripped of relative Markdown links.
+Print the agent contract, without network access. The output covers the repository's active Domain Profiles, names the workspace crates each profile applies to, and lists any `exempt-crates`. Relative Markdown links are removed.
 
 ```text
 cargo rsg contract [-p <crate>] [--profile <p>] [--all]
@@ -103,7 +103,7 @@ cargo rsg contract [-p <crate>] [--profile <p>] [--all]
 
 ## 3. Configuration
 
-All consumer guardrail configuration goes in `Cargo.toml` metadata, with no extra dotfiles. Workspaces use `[workspace.metadata.rust-style-guide]` in the root manifest. Single-crate repositories use `[package.metadata.rust-style-guide]`. Domain Profiles are always declared per package.
+Configure `cargo-rsg` in `Cargo.toml` metadata. It has no config file of its own. Workspaces use `[workspace.metadata.rust-style-guide]` in the root manifest. Single-crate repositories use `[package.metadata.rust-style-guide]`. Domain Profiles are always declared per package.
 
 | Key | Value |
 | --- | --- |
@@ -164,12 +164,12 @@ Each entry runs in stage 3 with `-D warnings`, plus `--locked` under `--ci`, and
 
 ### Dependency policy with `deny.toml`
 
-`deny.toml` files belong to you. Only `--ci` reads them, and `cargo-deny` must be installed once the root or a non-exempt member has one.
+You write and maintain `deny.toml` yourself. Only `--ci` reads it, and `cargo-deny` must be installed once the root or a non-exempt member has one.
 
 - A root `deny.toml` runs as `cargo-deny check`.
 - A `deny.toml` in a non-exempt member directory other than the root is run against that member only. Only the check tables it declares are run (`[advisories]`, `[bans]`, `[licenses]`, `[sources]`). It must declare at least one.
 
-A crate-local file can hold a boundary that the root file cannot, such as keeping a UI toolkit out of a shared model crate.
+A crate-local file can set a rule for one crate, such as keeping a UI toolkit out of a shared model crate.
 
 ```toml
 # crates/client-models/deny.toml
@@ -187,11 +187,11 @@ deny = [{ crate = "gpui" }]
 | `rust-toolchain.toml` | Shared (`toml_edit`) | `sync` raises `toolchain.channel` when it is older than the embedded baseline or floating (`"stable"`, `"nightly"`), keeps newer pinned stable channels, and ensures `["rustfmt", "clippy"]` in `components`, preserving extra `targets`, `components`, and `profile`. |
 | Crate-root profile blocks | Delimited region | Manages `#![deny(...)]` between `// rsg:profile-begin` and `// rsg:profile-end` in library roots (`library` and `async`) and binary roots (`async` only). Removes empty blocks when profiles are removed. |
 | `.github/workflows/*.yml` | Tag ref only | `sync` bumps `juniorsundar/rust-style-guide/.github/workflows/check.yml@v...` tags. `check` verifies tag parity with `Cargo.toml`'s pinned `version`. |
-| `deny.toml` and `AGENTS.md` | 100% consumer-owned | Never overwritten or drift-checked by `sync` or `check`. |
+| `deny.toml` and `AGENTS.md` | 100% consumer-owned | `sync` does not overwrite them, and `check` does not compare them with a baseline. |
 
 ## 5. Legacy workspace ratcheting
 
-Large existing workspaces adopt `rust-style-guide` incrementally through an explicit `exempt-crates` allowlist. Because every non-listed member is checked by default, newly created crates are immediately governed by the Universal Core and cannot silently bypass guardrails.
+Large existing workspaces adopt `rust-style-guide` one crate at a time by listing the others in `exempt-crates`. Every member that is not listed is checked, so a new crate has to follow the Universal Core from the start.
 
 1. Run `cargo rsg init --ratchet` to seed `exempt-crates` in root `Cargo.toml` metadata, one entry per member. Replace each placeholder `reason` with a real one.
 
@@ -204,9 +204,9 @@ exempt-crates = [
 ```
 
 2. Migrate one crate at a time by removing its entry from `exempt-crates`, declaring its Domain Profiles and `publish` setting, running `cargo rsg sync`, fixing reported diagnostics, and verifying with `cargo rsg check`.
-3. Active `exempt-crates` appear in every `cargo rsg check` audit summary and `cargo rsg contract` header so remaining debt stays visible.
+3. Active `exempt-crates` appear in every `cargo rsg check` audit summary and `cargo rsg contract` header, so you can see what is left to migrate.
 
-While a crate is exempt:
+An exempt crate is treated as follows.
 
 - `cargo-rsg`'s crate-level rules, formatting, Clippy, rustdoc, the extra Clippy passes, the feature matrix, its crate-local `deny.toml`, and `cargo-semver-checks` skip it.
 - Clippy and rustdoc run with `--no-deps`, so a migrated crate that depends on it does not lint it.
@@ -228,7 +228,7 @@ v0.2.0 adds rules that reject code v0.1.0 accepted. Commit your work first, then
 Expect new findings from these changes.
 
 - The [one-sanctioned-way rules](guardrails.md#one-sanctioned-way) for `dyn`, `Result<_, String>`, `bool` parameters, and `impl Into<PathBuf>`.
-- Files outside `src/`, `tests/`, `benches/`, and `examples/` are now checked, and code that a library or binary compiles is production code wherever it lives.
+- Files outside `src/`, `tests/`, `benches/`, and `examples/` are now checked, and code that a library or binary compiles counts as production code in any directory.
 - Suppressions and `ignore` inside `cfg_attr` or written as raw identifiers are now seen.
 - Every production [discard](guardrails.md#discards-and-test-branches) needs a `//` comment saying why, and discarding through `.ok()` is rejected.
 - Production code may not behave differently under test.
@@ -292,7 +292,7 @@ cargo rsg check --ci
 
 ### Nix and custom CI composition
 
-`rust-style-guide` is not a Nix flake. To combine it with a Nix development shell or a larger pipeline:
+`rust-style-guide` is not a Nix flake. These steps combine it with a Nix development shell or a larger pipeline.
 
 - Read the toolchain from `rust-toolchain.toml` in both Nix (with `fenix` or `rust-overlay`) and rustup, so there is one place to pin it. Add `cargo-rsg` to the shell from the static Linux release archive or by building the tag, plus `cargo-deny` if you have a `deny.toml`.
 - Call `cargo rsg check --ci` directly from your own workflow when you need native or Nix dependencies, or jobs that run only for changed paths behind one required status job.

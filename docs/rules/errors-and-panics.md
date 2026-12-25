@@ -37,13 +37,13 @@ At top-level application boundaries (CLI commands, background jobs, HTTP handler
 
 ## Propagation and `Result` aliases
 
-Use `?` with `From` implementations (or `#[from]` when using `thiserror`) to lift submodule errors cleanly into a crate-level error enum. A crate can define a crate-local `Result` alias when one error type dominates.
+Use `?` with `From` implementations (or `#[from]` when using `thiserror`) to convert submodule errors into a crate-level error enum. A crate can define a crate-local `Result` alias when one error type dominates.
 
 ```rust
 pub type Result<T> = std::result::Result<T, OrderError>;
 ```
 
-When defining a custom `Result<T>` alias, keep `std::result::Result<T, E>` explicit whenever a function returns a different error type so readers can see the actual type immediately.
+When defining a custom `Result<T>` alias, keep `std::result::Result<T, E>` explicit whenever a function returns a different error type so readers can see the actual type.
 
 You **MUST NOT** return `Result<_, String>` from production code (enforced in [Deterministic guardrails](../guardrails.md#one-sanctioned-way)). A `String` cannot be matched on, and it hides what can fail.
 
@@ -51,7 +51,7 @@ Where a user-facing boundary hides an underlying parser error on purpose, keep `
 
 ## Discarding a `Result`
 
-You **MUST** handle every `Result`. When a failure really can be ignored, write `let _ = ...` and say why in a `//` comment directly above it or after it on the same line. The same holds for every [discard](../guardrails.md#discards-and-test-branches) in production code.
+You **MUST** handle every `Result`. When a failure really can be ignored, write `let _ = ...` and say why in a `//` comment directly above it or after it on the same line. The same applies to every [discard](../guardrails.md#discards-and-test-branches) in production code.
 
 ```rust
 pub fn acknowledge(shutdown: &std::sync::mpsc::Sender<()>) {
@@ -68,7 +68,7 @@ Production panic bans are enforced automatically (see [Deterministic guardrails]
 
 - **MUST NOT** call `.unwrap()`, `panic!()`, `todo!()`, `unimplemented!()`, or `unreachable!()` in production code.
 - **SHOULD** propagate fallible operations with `?`, `.ok_or(...)`, or pattern matching.
-- **SHOULD** reserve `assert!`, `debug_assert!`, and `.expect("invariant")` strictly for internal programming bugs that types cannot cheaply express. State the exact invariant in the message (for example `.expect("regex literal is verified at compile time")`).
+- **SHOULD** reserve `assert!`, `debug_assert!`, and `.expect("invariant")` for internal programming bugs that types cannot cheaply express. State the exact invariant in the message (for example `.expect("regex literal is verified at compile time")`).
 - **SHOULD** use `.get(index)` for dynamic indexing when bounds are not guaranteed.
 
 `clippy::unreachable` has no test exemption in Clippy. Inside tests, use `panic!("...")` or `assert!` when a branch should fail the test. Returning `Result<(), Box<dyn std::error::Error>>` from fallible tests often produces cleaner failures with `?`.

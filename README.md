@@ -1,8 +1,8 @@
 # Rust style guide
 
-A style, architecture, and guardrail guide for Rust projects. Design values are documented in [Philosophy](docs/philosophy.md), concrete design guidance is in the Universal Core Judgment Rules under `docs/rules/`, and machine-enforced checks are automated by `cargo-rsg` and documented in [Deterministic guardrails](docs/guardrails.md).
+`rust-style-guide` is a style and architecture guide for Rust projects, with a tool that checks code against it. [Philosophy](docs/philosophy.md) explains the design values, and the Judgment Rules under `docs/rules/` turn them into concrete advice. The tool, `cargo-rsg`, runs the checks listed in [Deterministic guardrails](docs/guardrails.md).
 
-Start with [Agent contract](agent-contract.md) for a concise one-page summary with links into each section.
+Start with the [Agent contract](agent-contract.md), a one-page summary that links to each section.
 
 ## The Four Cs
 
@@ -43,21 +43,25 @@ Judgment Rules use two levels.
 
 ### Core architecture and operations
 
-- [Agent contract](agent-contract.md) provides the single-source summary embedded in `cargo rsg contract`.
-- [Philosophy](docs/philosophy.md) defines The Four Cs, twelve principles, admission filter, and design stances.
-- [Deterministic guardrails](docs/guardrails.md) catalogs every compiler, Clippy, rustdoc, rustfmt, and `cargo-rsg` check plus the four-part anti-evasion policy.
-- [Domain profiles](docs/profiles.md) defines the monotonic stacking model, active `library` and `async` profiles, and reserved profile slots.
-- [Adoption](docs/adoption.md) covers `cargo-rsg` installation, subcommands, configuration keys, per-file ownership, `exempt-crates` ratcheting, upgrading, and CI integration.
+| Page | Contents |
+| --- | --- |
+| [Agent contract](agent-contract.md) | The summary that `cargo rsg contract` prints |
+| [Philosophy](docs/philosophy.md) | The Four Cs, twelve principles, admission filter, and design stances |
+| [Deterministic guardrails](docs/guardrails.md) | Every compiler, Clippy, rustdoc, rustfmt, and `cargo-rsg` check, and the four-part anti-evasion policy |
+| [Domain profiles](docs/profiles.md) | How profiles stack, the `library` and `async` profiles, and reserved profile slots |
+| [Adoption](docs/adoption.md) | Installation, subcommands, configuration keys, per-file ownership, `exempt-crates` ratcheting, upgrading, and CI integration |
 
 ### Universal Core Judgment Rules
 
-- [Crates and workspaces](docs/rules/crates-and-workspaces.md) covers single-crate defaults, crate split criteria, workspace dependency depth, manifests, MSRV, and compile speed.
-- [Modules and layout](docs/rules/modules-and-layout.md) covers binary and library splits, domain folders, `foo.rs` layout, file cohesion, privacy boundaries, generated code, and `#[cfg]` placement.
-- [Naming and types](docs/rules/naming-and-types.md) covers domain types, fixed-width integers, full-word naming, constructors, trait design, and banned grab-bag names.
-- [Errors and panics](docs/rules/errors-and-panics.md) covers domain error enums, application error boundaries, propagation, panic bans, and internal-invariant assertions.
-- [Code and concurrency](docs/rules/code-and-concurrency.md) covers function and file size, imports, borrowing, boundedness at external boundaries, macros, lock boundaries, and `unsafe` or FFI wrappers.
-- [Testing](docs/rules/testing.md) covers type-first testing, structural testability, boundary and negative-case verification, unit tests, and single-binary integration tests.
-- [Documentation](docs/rules/documentation.md) covers keeping comments minimal, avoiding comment debt, provisional markers, external links, and rustdoc rules.
+| Page | Contents |
+| --- | --- |
+| [Crates and workspaces](docs/rules/crates-and-workspaces.md) | Single-crate defaults, crate split criteria, workspace dependency depth, manifests, MSRV, and compile speed |
+| [Modules and layout](docs/rules/modules-and-layout.md) | Binary and library splits, domain folders, `foo.rs` layout, file cohesion, privacy boundaries, generated code, and `#[cfg]` placement |
+| [Naming and types](docs/rules/naming-and-types.md) | Domain types, fixed-width integers, full-word naming, constructors, trait design, and banned grab-bag names |
+| [Errors and panics](docs/rules/errors-and-panics.md) | Domain error enums, application error boundaries, propagation, panic bans, and internal-invariant assertions |
+| [Code and concurrency](docs/rules/code-and-concurrency.md) | Function and file size, imports, borrowing, limits on external work, macros, lock boundaries, and `unsafe` or FFI wrappers |
+| [Testing](docs/rules/testing.md) | Type-first testing, structural testability, boundary and negative cases, unit tests, and single-binary integration tests |
+| [Documentation](docs/rules/documentation.md) | Keeping comments few and current, provisional markers, external links, and rustdoc rules |
 
 ## References
 

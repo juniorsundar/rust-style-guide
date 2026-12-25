@@ -29,7 +29,7 @@ You **SHOULD** group modules by product domain (`orders`, `billing`, `auth`). Av
 
 Before creating a new file, check whether an existing domain module already owns the concept. Extend that module when it fits, avoiding parallel duplicate modules (for example creating `pricing.rs` alongside an existing `discounts.rs`).
 
-Keep directory nesting to 2 or 3 levels from `src/`. Avoid folders that hold only a single file.
+Keep directory nesting to 2 or 3 levels from `src/`. Avoid folders that contain only one file.
 
 ```text
 src/
@@ -81,7 +81,7 @@ Grab-bag and ticket-numbered file and directory names are rejected automatically
 
 ## Parent module files
 
-You **MUST** keep `lib.rs` and non-leaf parent modules (`billing.rs`) free of business logic (enforced in [Deterministic guardrails](../guardrails.md)). Limit them to `mod name;` declarations, imports, re-exports, and attributes (`#![...]`, `#[cfg(...)]`). A parent cannot hold an inline module, so its unit tests go in their own file behind `#[cfg(test)] mod tests;`.
+You **MUST** keep `lib.rs` and non-leaf parent modules (`billing.rs`) free of business logic (enforced in [Deterministic guardrails](../guardrails.md)). Limit them to `mod name;` declarations, imports, re-exports, and attributes (`#![...]`, `#[cfg(...)]`). A parent cannot contain an inline module, so its unit tests go in their own file behind `#[cfg(test)] mod tests;`.
 
 Binary roots such as `main.rs`, `proc-macro = true` crate roots, and crates whose production targets compile a single file are exempt. A file whose only child modules are test-only is not a parent.
 
@@ -106,7 +106,7 @@ In application crates, expose cohesive feature modules (`pub mod billing;` or `p
 
 ## Generated code
 
-You **MUST** place generated code (protobuf stubs, parser tables, build-script output) in its own clearly named module (for example `src/proto.rs`) or dedicated crate. Keep hand-written logic in sibling modules so regenerating files never overwrites manual edits. Register checked-in generated files through `generated-paths` metadata (see [Deterministic guardrails](../guardrails.md#6-generated-code-exemptions)).
+You **MUST** place generated code (protobuf stubs, parser tables, build-script output) in its own clearly named module (for example `src/proto.rs`) or dedicated crate. Keep hand-written logic in sibling modules so regenerating files does not overwrite manual edits. Register checked-in generated files through `generated-paths` metadata (see [Deterministic guardrails](../guardrails.md#6-generated-code-exemptions)).
 
 ## Conditional compilation (`#[cfg]`)
 

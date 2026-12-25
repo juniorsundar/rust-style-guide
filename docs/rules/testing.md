@@ -4,11 +4,11 @@ Back to [README](../../README.md) Â· [Agent contract](../../agent-contract.md) Â
 
 ## Type-first testing
 
-You **SHOULD** model states, modes, and outcomes as closed enums and domain newtypes before writing tests so invalid transitions cannot compile. Write tests for the residual observable behavior, state transitions, and external boundaries the compiler cannot prove. Avoid brittle tests that merely mirror internal implementation steps.
+You **SHOULD** model states, modes, and outcomes as closed enums and domain newtypes before writing tests so invalid transitions cannot compile. Write tests for the residual observable behavior, state transitions, and external boundaries the compiler cannot prove. Avoid brittle tests that repeat the implementation's internal steps.
 
 ## Structural testability
 
-You **SHOULD** separate pure decision logic from I/O and side effects so core behavior is directly testable with plain values. Avoid introducing speculative single-implementation mock traits solely to make a function testable.
+You **SHOULD** separate pure decision logic from I/O and side effects so core behavior is directly testable with plain values. Do not add a mock trait with a single implementation only to make a function testable.
 
 When an I/O boundary cannot be tested with plain values, fake it with a `#[cfg(test)]` variant on a closed internal dispatch enum. In a binary or a `publish = false` crate, this is the only way to fake one. The fake exists only in unit-test builds of that crate, and each match arm only delegates.
 
@@ -96,7 +96,7 @@ mod tests {
 }
 ```
 
-Production code **MUST NOT** behave differently under test (enforced in [Deterministic guardrails](../guardrails.md#discards-and-test-branches)). Test-only modules, items, methods, enum variants, and the arms for those variants are allowed, because they add to test builds without changing what production code does. An item declared inside a function body counts as a statement, so it cannot be test-gated.
+Production code **MUST NOT** behave differently under test (enforced in [Deterministic guardrails](../guardrails.md#discards-and-test-branches)). Test-only modules, items, methods, enum variants, and the arms for those variants are allowed, because they only add to test builds. An item declared inside a function body counts as a statement, so it cannot be test-gated.
 
 Tests under `tests/` link against the library built without `cfg(test)`, so they cannot see the fake and should exercise real boundaries. A component test that needs a fake becomes a unit test under `src/`.
 

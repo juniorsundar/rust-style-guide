@@ -64,7 +64,7 @@ Prefer implementing standard traits (`From`, `TryFrom`, `FromStr`, `Default`) fo
 
 Skip `get_` prefixes on field accessors. Write `order.total()` and `user.email()`.
 
-Add `#[must_use]` deliberately on public pure functions, constructors, and builder methods whose return values should not be silently discarded.
+Add `#[must_use]` to public pure functions, constructors, and builder methods whose return values should not be ignored.
 
 ```rust
 #[must_use]
@@ -87,7 +87,7 @@ Choose the dispatch mechanism by who can add implementations.
 
 In a binary or a `publish = false` crate, production code **MUST NOT** use `dyn Trait`, apart from `dyn Error`, `dyn Future`, and `dyn Fn*` behind a `type` alias (enforced in [Deterministic guardrails](../guardrails.md#one-sanctioned-way)).
 
-A dispatch arm **MUST** only delegate. Each arm makes one call, and the logic stays with the type.
+A dispatch arm **MUST** only delegate. Each arm makes one call, and the type's own method does the work.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,7 +137,7 @@ impl Notifier {
 }
 ```
 
-You **MUST** name every variant when you `match` on an enum instead of using `_` or a catch-all binding, so a new variant is a compile error where it matters (enforced by `clippy::wildcard_enum_match_arm`, see [Deterministic guardrails](../guardrails.md#reasoned-exceptions)).
+You **MUST** name every variant when you `match` on an enum. `_` and catch-all bindings are rejected, so a new variant is a compile error where it matters (enforced by `clippy::wildcard_enum_match_arm`, see [Deterministic guardrails](../guardrails.md#reasoned-exceptions)).
 
 ## Parameters
 
@@ -164,7 +164,7 @@ Accept paths as `&Path` when borrowing or `PathBuf` when taking ownership. `impl
 
 You **SHOULD** list every field when constructing a struct your project owns, so adding a field is a compile error at each construction site. Reserve `..Default::default()` for option structs from external frameworks, which are designed for it, and for test fixtures.
 
-You **SHOULD** give each identifier its own newtype inside Rust code, so two IDs cannot be swapped. Raw `*_id` fields stay acceptable in wire, serde, and SQL transfer structs. Convert at that boundary.
+You **SHOULD** give each identifier its own newtype inside Rust code, so two IDs cannot be swapped. Raw `*_id` fields are acceptable in wire, serde, and SQL transfer structs. Convert at that boundary.
 
 You **SHOULD** keep synchronization wrappers (`Arc<Mutex<T>>`, `Arc<RwLock<T>>`) internal to a struct. Expose clean methods on a domain handle (`QueueHandle::push(&self, job)`) so callers do not manage locks directly.
 

@@ -6,17 +6,17 @@ Back to [README](../../README.md) Â· [Agent contract](../../agent-contract.md) Â
 
 Treat every comment and doc block as code you have to maintain. Each change or bug fix can make nearby prose wrong, and stale prose misleads readers faster than missing prose.
 
-Write clear types, module names, and function names first. Add a comment only when the code cannot express the information on its own. A comment explains why, not what. The code already shows what it does; the comment records the reason it cannot show.
+Write clear types, module names, and function names first. Add a comment only when the code cannot express the information on its own. Use it to explain why the code is the way it is, because the code already shows what it does.
 
-Comments are maintained like code. Every merge that changes behaviour updates or deletes the comments that described the old behaviour.
+Every merge that changes behaviour updates or deletes the comments that described the old behaviour.
 
 ## Useful comments
 
-A comment is worth keeping when it removes confusion the code does not show.
+Keep a comment when it tells the reader something the code does not show.
 
 - Intent or a hidden constraint a reader would not guess.
 - An unidiomatic choice, stated right beside the code so a future editor does not revert it.
-- The reason a bug fix or workaround holds.
+- The reason a bug fix or workaround is correct.
 - Safety invariants on `unsafe` code.
 
 ```rust
@@ -37,7 +37,7 @@ You **SHOULD** keep comments to two or three sentences. If you need a longer exp
 
 ## Unnecessary comments
 
-Avoid comments that add maintenance weight without new information.
+Avoid comments that tell the reader nothing new, because they still have to be maintained.
 
 - Restating type names, field names, or signatures (`/// Maximum retry attempts.` above `pub max_attempts: u32`).
 - Narrating code step by step. Trust the reader to read Rust.
@@ -60,7 +60,7 @@ Link external sources when they save a real search.
 
 - Link the original source when code is adapted or copied.
 - Link an RFC, protocol spec, or hardware reference when the code implements a non-obvious rule.
-- Link the issue number that holds a design decision. Avoid linking internal ADRs or wiki pages that move independently of the code and rot.
+- Link the issue where a design decision was made. Avoid linking internal ADRs or wiki pages that move independently of the code and rot.
 
 ## Doc comments (`//!` and `///`)
 

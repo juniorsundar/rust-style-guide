@@ -2,11 +2,11 @@
 
 Back to [README](../README.md) · [Agent contract](../agent-contract.md) · [Philosophy](philosophy.md) · [Deterministic guardrails](guardrails.md) · [Adoption](adoption.md)
 
-A Domain Profile is a small, opt-in, per-crate overlay on the Universal Core that adds or tightens Judgment Rules and Deterministic Guardrails where a crate's domain constraints genuinely diverge.
+A Domain Profile is a small set of extra rules that a crate opts into. It adds or tightens Judgment Rules and Deterministic Guardrails for crates whose domain needs more than the Universal Core.
 
 ## Monotonic stacking model
 
-Domain Profiles are strictly monotonic and stackable.
+Domain Profiles are monotonic and stackable.
 
 - A profile only adds or tightens rules. It cannot relax a Universal Core guardrail.
 - Stacking multiple profiles on one crate (for example `profiles = ["library", "async"]`) is the conflict-free set union of their rules, where `deny` wins over `warn`.
@@ -36,13 +36,13 @@ Use `library` for shared internal libraries and published crates.
 
 - Crate-root `deny` lints apply to the `lib` target root (`src/lib.rs`) only in mixed `lib`+`bin` packages (`missing_docs`, `missing_debug_implementations`, `unreachable_pub`, `clippy::print_stdout`, `clippy::print_stderr`, and `clippy::exit`).
 - No crate-local `clippy.toml` is required because `allow-print-in-tests = true` is already set in the Universal Core root `clippy.toml`.
-- When a `library` crate has a non-empty `[features]` table, `cargo rsg check` runs `cargo clippy -p <crate> -- -D warnings` once with `--no-default-features` and once with `--all-features`. These passes cover the library and binary targets, not tests, and `--quick` skips them.
+- When a `library` crate has a non-empty `[features]` table, `cargo rsg check` runs `cargo clippy -p <crate> -- -D warnings` once with `--no-default-features` and once with `--all-features`. These passes cover only the library and binary targets, and `--quick` skips them.
 - Under `cargo rsg check --ci`, `cargo-semver-checks` is optional. If it is installed, it runs for each non-exempt, publishable `library` crate, and a reported problem fails the check. If it is not installed, the check still passes and prints the advisory note `cargo-semver-checks is not installed, so SemVer compatibility was not checked for: <crates>`. A crate with `publish = false`, set directly or inherited from the workspace, is not publishable.
 - The reusable workflow installs `cargo-semver-checks` only with `cargo-semver-checks: true`. Set it for published libraries.
 
 #### Library judgment rules
 
-- **MUST** return typed `#[non_exhaustive]` error enums from public APIs by default. Opaque error structs (exposing a `kind()` method or predicates, plus optional `Backtrace` capture) are permitted when semver insulation or `Result` size warrants them. Never expose `Box<dyn Error>`, `anyhow`, or `eyre` in public library signatures.
+- **MUST** return typed `#[non_exhaustive]` error enums from public APIs by default. Opaque error structs (exposing a `kind()` method or predicates, plus optional `Backtrace` capture) are permitted when semver insulation or `Result` size warrants them. Do not expose `Box<dyn Error>`, `anyhow`, or `eyre` in public library signatures.
 - **MUST NOT** write directly to stdout/stderr or call `std::process::exit`. Return structured values or errors and let the binary caller decide presentation and exit codes.
 - **MUST** keep every Cargo feature additive and positively named so `--all-features` and `--no-default-features` both pass Clippy.
 - **SHOULD** keep public re-exports deliberate, document all public items concisely, and implement `Debug` on all public types.
@@ -72,7 +72,7 @@ pub fn next_value(queue: &mut Vec<u32>) -> impl Future<Output = Option<u32>> {
 #### Async guardrails
 
 - Crate-root `deny` lint `clippy::large_futures` applies to both `lib` and `bin` roots in mixed `lib`+`bin` packages (escalated from Universal Core `warn` to `deny`).
-- A merged crate-local `clippy.toml` adds `disallowed-methods` entries banning blocking standard-library calls on async executors (`std::thread::sleep`, the `std::net` connect and bind calls, and the common `std::fs` functions) and unbounded channels across `std::sync::mpsc::channel` and common async runtimes (`tokio`, `futures`, `async_channel`). Runtime-specific paths use `allow-invalid = true` so crates on another executor still parse cleanly.
+- A merged crate-local `clippy.toml` adds `disallowed-methods` entries banning blocking standard-library calls on async executors (`std::thread::sleep`, the `std::net` connect and bind calls, and the common `std::fs` functions) and unbounded channels across `std::sync::mpsc::channel` and common async runtimes (`tokio`, `futures`, `async_channel`). Runtime-specific paths use `allow-invalid = true` so Clippy accepts them in crates that use another executor.
 
 #### Blocking calls in tests
 
@@ -114,9 +114,9 @@ mod tests {
 #### Async judgment rules
 
 - **SHOULD** keep domain logic executor-agnostic. `std::sync::Mutex` remains allowed for short, non-awaited critical sections (protected by Core's `clippy::await_holding_lock = "deny"`). Multi-threaded executors that require `Send` futures may optionally enable `clippy::future_not_send` locally.
-- **MUST** bound spawned task lifetimes, propagate cancellation cleanly, and document or guard any non-cancellation-safe operation across `.await` points.
+- **MUST** bound spawned task lifetimes, propagate cancellation, and document or guard any non-cancellation-safe operation across `.await` points.
 - **MUST** use bounded channels with explicit backpressure and attach explicit, domain-derived timeouts to all network and external I/O boundaries.
-- **MUST** offload synchronous I/O, compression, and heavy CPU work onto a dedicated blocking pool to keep async worker threads responsive. Where a blocking-pool helper legitimately calls `std::fs` or `std::net`, scope a narrow `#[expect(clippy::disallowed_methods, reason = "...")]` to that call site.
+- **MUST** offload synchronous I/O, compression, and heavy CPU work onto a dedicated blocking pool to keep async worker threads responsive. Where a blocking-pool helper calls `std::fs` or `std::net`, scope a narrow `#[expect(clippy::disallowed_methods, reason = "...")]` to that call site.
 
 ## Reserved future profiles
 
@@ -130,6 +130,6 @@ Two profile slots are reserved in the design and cannot be selected in `Cargo.to
 Promoting a reserved slot, or adding a new Domain Profile, requires meeting four criteria.
 
 1. The constraints apply to a distinct class of Rust crates and would cause unacceptable false positives in the Universal Core.
-2. Every rule adds to or tightens the Universal Core without relaxing any baseline guardrail.
+2. Every rule adds to or tightens the Universal Core, and none relaxes it.
 3. The profile includes at least one concrete Deterministic Guardrail backed by positive and negative verification tests.
 4. The rules are validated against real projects before promotion.
