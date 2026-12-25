@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use syn::ext::IdentExt;
 use syn::{Attribute, Expr, ExprLit, Item, Lit, Meta};
@@ -10,7 +10,7 @@ use syn::{Attribute, Expr, ExprLit, Item, Lit, Meta};
 use crate::check::ast::attrs_have_cfg_test;
 use crate::check::types::{CheckError, Diagnostic, Severity};
 use crate::reconcile::rel_to_root;
-use crate::workspace::{MemberCrate, WorkspaceInfo};
+use crate::workspace::{CrateTarget, MemberCrate, WorkspaceInfo};
 
 /// Grab-bag file stems and directory names banned by the Universal Core.
 const BANNED_GRAB_BAG_STEMS: &[&str] = &[
@@ -133,13 +133,27 @@ fn collect_member_sources(
         )?;
     }
 
+    let walked_files: HashSet<PathBuf> = discovered_paths
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect();
+    let traversal = traverse_target_modules(ws, member, generated_prefixes);
+    for abs_path in traversal.all_reachable {
+        if walked_files.contains(&abs_path) {
+            continue;
+        }
+        let rel_path = rel_to_root(&ws.workspace_root, &abs_path);
+        check_rs_file_name(&abs_path, &rel_path, &member.name, diagnostics);
+        discovered_paths.insert((abs_path, false));
+    }
+
     let src_dir = member.root_dir.join("src");
     let src_rs_count = discovered_paths
         .iter()
         .filter(|(path, _)| path.starts_with(&src_dir))
         .count();
     let is_single_file_crate = src_rs_count <= 1;
-    let test_only_src_modules = classify_cfg_test_src_modules(member, &discovered_paths);
+    let test_only_src_modules = traversal.test_only;
 
     for (abs_path, is_non_src_tree) in discovered_paths {
         let rel_path = rel_to_root(&ws.workspace_root, &abs_path);
@@ -171,30 +185,34 @@ struct FileMods {
     edges: Vec<ModEdge>,
 }
 
-/// Return `src/` files that only test builds can reach through `mod` declarations.
-fn classify_cfg_test_src_modules(
-    member: &MemberCrate,
-    discovered_paths: &BTreeSet<(PathBuf, bool)>,
-) -> HashSet<PathBuf> {
-    let src_files: HashSet<PathBuf> = discovered_paths
-        .iter()
-        .filter(|(_, is_non_src)| !*is_non_src)
-        .map(|(path, _)| path.clone())
-        .collect();
-    if src_files.is_empty() {
-        return HashSet::new();
-    }
+struct TargetModuleTraversal {
+    all_reachable: BTreeSet<PathBuf>,
+    test_only: HashSet<PathBuf>,
+}
 
+/// Traverse all non-build-script Cargo target roots and their `mod` declarations.
+fn traverse_target_modules(
+    ws: &WorkspaceInfo,
+    member: &MemberCrate,
+    generated_prefixes: &[PathBuf],
+) -> TargetModuleTraversal {
     let mut prod_reachable = HashSet::new();
     let mut test_reachable = HashSet::new();
     let mut queue: VecDeque<(PathBuf, bool, bool)> = VecDeque::new();
-    for path in &src_files {
-        match target_root_kind_for_file(member, path) {
-            TargetRootKind::Lib | TargetRootKind::ProcMacro | TargetRootKind::Bin => {
-                queue.push_back((path.clone(), false, false));
-            }
-            TargetRootKind::TestBenchExample => queue.push_back((path.clone(), true, false)),
-            TargetRootKind::None | TargetRootKind::Other => {}
+
+    for target in &member.targets {
+        let (is_prod, is_test) = target_contexts(target);
+        if !is_prod && !is_test {
+            continue;
+        }
+        let Some(src_path) = resolve_existing_file(&target.src_path) else {
+            continue;
+        };
+        if is_prod {
+            queue.push_back((src_path.clone(), false, false));
+        }
+        if is_test {
+            queue.push_back((src_path, true, false));
         }
     }
 
@@ -205,9 +223,14 @@ fn classify_cfg_test_src_modules(
             continue;
         }
         let (file_path, in_test_context, loaded_via_path) = state;
+        let rel_path = rel_to_root(&ws.workspace_root, &file_path);
+        if is_generated_path(&rel_path, generated_prefixes) {
+            continue;
+        }
+
         let file = file_cache
             .entry((file_path.clone(), loaded_via_path))
-            .or_insert_with(|| extract_file_mods(member, &file_path, loaded_via_path, &src_files));
+            .or_insert_with(|| extract_file_mods(member, &file_path, loaded_via_path));
 
         let is_test = in_test_context || file.is_cfg_test;
         for edge in &file.edges {
@@ -224,18 +247,40 @@ fn classify_cfg_test_src_modules(
         }
     }
 
-    test_reachable
+    let all_reachable: BTreeSet<PathBuf> = prod_reachable
+        .iter()
+        .chain(test_reachable.iter())
+        .cloned()
+        .collect();
+    let test_only: HashSet<PathBuf> = test_reachable
         .difference(&prod_reachable)
         .cloned()
-        .collect()
+        .collect();
+
+    TargetModuleTraversal {
+        all_reachable,
+        test_only,
+    }
 }
 
-fn extract_file_mods(
-    member: &MemberCrate,
-    file_path: &Path,
-    loaded_via_path: bool,
-    src_files: &HashSet<PathBuf>,
-) -> FileMods {
+fn target_contexts(target: &CrateTarget) -> (bool, bool) {
+    let mut is_prod = false;
+    let mut is_test = false;
+    for kind in &target.kinds {
+        match kind.as_str() {
+            "proc-macro" | "lib" | "rlib" | "dylib" | "cdylib" | "staticlib" | "bin" => {
+                is_prod = true;
+            }
+            "test" | "bench" | "example" => {
+                is_test = true;
+            }
+            _ => {}
+        }
+    }
+    (is_prod, is_test)
+}
+
+fn extract_file_mods(member: &MemberCrate, file_path: &Path, loaded_via_path: bool) -> FileMods {
     let Ok(content) = fs::read_to_string(file_path) else {
         return FileMods::default();
     };
@@ -264,7 +309,6 @@ fn extract_file_mods(
         &mod_base_dir,
         false,
         false,
-        src_files,
         &mut edges,
     );
     FileMods {
@@ -279,7 +323,6 @@ fn collect_mod_edges(
     mod_base_dir: &Path,
     in_inline_mod: bool,
     in_cfg_test: bool,
-    src_files: &HashSet<PathBuf>,
     out_edges: &mut Vec<ModEdge>,
 ) {
     let path_base_dir = if in_inline_mod {
@@ -306,7 +349,6 @@ fn collect_mod_edges(
                 &next_dir,
                 true,
                 mod_is_test,
-                src_files,
                 out_edges,
             );
         } else if let Some(target) = resolve_out_of_line_mod(
@@ -314,7 +356,6 @@ fn collect_mod_edges(
             mod_base_dir,
             &item_mod.ident.unraw().to_string(),
             path_attr.as_deref(),
-            src_files,
         ) {
             out_edges.push(ModEdge {
                 target,
@@ -330,21 +371,37 @@ fn resolve_out_of_line_mod(
     mod_base_dir: &Path,
     ident: &str,
     path_attr: Option<&str>,
-    src_files: &HashSet<PathBuf>,
 ) -> Option<PathBuf> {
     if let Some(rel) = path_attr {
-        return match_src_file(&path_base_dir.join(rel), src_files);
+        return resolve_existing_file(&path_base_dir.join(rel));
     }
-    match_src_file(&mod_base_dir.join(format!("{ident}.rs")), src_files)
-        .or_else(|| match_src_file(&mod_base_dir.join(ident).join("mod.rs"), src_files))
+    resolve_existing_file(&mod_base_dir.join(format!("{ident}.rs")))
+        .or_else(|| resolve_existing_file(&mod_base_dir.join(ident).join("mod.rs")))
 }
 
-fn match_src_file(candidate: &Path, src_files: &HashSet<PathBuf>) -> Option<PathBuf> {
-    if src_files.contains(candidate) {
-        return Some(candidate.to_path_buf());
+fn resolve_existing_file(candidate: &Path) -> Option<PathBuf> {
+    let normalized = normalize_abs_path(candidate);
+    if normalized.is_file() {
+        return Some(normalized);
     }
-    let canonical = fs::canonicalize(candidate).ok()?;
-    src_files.contains(&canonical).then_some(canonical)
+    if candidate.is_file() {
+        return fs::canonicalize(candidate).ok();
+    }
+    None
+}
+
+fn normalize_abs_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
 }
 
 fn extract_path_attr(attrs: &[Attribute]) -> Option<String> {
@@ -369,7 +426,7 @@ fn extract_path_attr(attrs: &[Attribute]) -> Option<String> {
 fn target_root_kind_for_file(member: &MemberCrate, abs_path: &Path) -> TargetRootKind {
     let mut kind = TargetRootKind::None;
     for target in &member.targets {
-        if target.src_path == abs_path {
+        if target.src_path == abs_path || normalize_abs_path(&target.src_path) == abs_path {
             if kind == TargetRootKind::None {
                 kind = TargetRootKind::Other;
             }
@@ -438,29 +495,38 @@ fn walk_source_dir(
                 out_paths,
             )?;
         } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
-            if let Some(file_name) = path.file_name().and_then(|n| n.to_str()) {
-                if file_name == "mod.rs" {
-                    diagnostics.push(Diagnostic {
-                        rule: "source.mod-rs".to_owned(),
-                        severity: Severity::Error,
-                        path: Some(rel_path.clone()),
-                        line: None,
-                        crate_name: Some(member.name.clone()),
-                        message: "legacy `mod.rs` module file is forbidden".to_owned(),
-                        help: Some(
-                            "Replace `foo/mod.rs` with a sibling `foo.rs` file and `foo/` directory."
-                                .to_owned(),
-                        ),
-                    });
-                } else if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                    check_name(stem, &rel_path, &member.name, false, diagnostics);
-                }
-            }
+            check_rs_file_name(&path, &rel_path, &member.name, diagnostics);
             out_paths.insert((path, is_test_tree));
         }
     }
 
     Ok(())
+}
+
+fn check_rs_file_name(
+    path: &Path,
+    rel_path: &Path,
+    crate_name: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    if let Some(file_name) = path.file_name().and_then(|n| n.to_str()) {
+        if file_name == "mod.rs" {
+            diagnostics.push(Diagnostic {
+                rule: "source.mod-rs".to_owned(),
+                severity: Severity::Error,
+                path: Some(rel_path.to_path_buf()),
+                line: None,
+                crate_name: Some(crate_name.to_owned()),
+                message: "legacy `mod.rs` module file is forbidden".to_owned(),
+                help: Some(
+                    "Replace `foo/mod.rs` with a sibling `foo.rs` file and `foo/` directory."
+                        .to_owned(),
+                ),
+            });
+        } else if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+            check_name(stem, rel_path, crate_name, false, diagnostics);
+        }
+    }
 }
 
 fn check_name(

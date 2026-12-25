@@ -3,6 +3,7 @@
 mod bootstrap;
 mod check_ast_naming_audit;
 mod check_config_manifest;
+mod check_custom_sources;
 mod check_exempt_ratchet;
 mod check_pipeline;
 mod contract;
