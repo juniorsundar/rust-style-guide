@@ -3,22 +3,12 @@
 use std::path::Path;
 use std::process::Command;
 
-use serde_json::Value;
 use tempfile::TempDir;
 
-use crate::support::{diagnostic_rules, run_rsg, write_file};
-
-fn check_json(dir: &Path, extra_args: &[&str]) -> (bool, Value) {
-    let mut args = vec!["check", "--format", "json"];
-    args.extend_from_slice(extra_args);
-    let output = run_rsg(dir, &args);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let parsed: Value = serde_json::from_str(&stdout).expect("valid JSON from cargo rsg check");
-    (output.status.success(), parsed)
-}
+use crate::support::{check_json, diagnostic_rules, read_file, run_rsg, write_file};
 
 #[test]
-fn one_way_clippy_lints_active_in_baseline_and_enforced_by_compiler() {
+fn one_way_clippy_lints_enforced_by_compiler() {
     let tmp = TempDir::new().expect("tempdir");
     write_file(
         tmp.path(),
@@ -169,5 +159,41 @@ fn explicit_publish_rejects_omitted_lib_and_accepts_explicit_binary_and_exempt()
     assert!(
         passed_after,
         "expected workspace to pass once publish is explicit:\n{json_after}"
+    );
+}
+
+#[test]
+fn explicit_publish_covers_a_single_crate_root_and_passing_checks_report_dyn_exceptions() {
+    let tmp = TempDir::new().expect("tempdir");
+    write_file(
+        tmp.path(),
+        "Cargo.toml",
+        "[package]\nname = \"single_publish\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[package.metadata.rust-style-guide]\nallow-dyn-trait = [{ path = \"src/lib.rs\", reason = \"plugin boundary\" }]\n",
+    );
+    write_file(
+        tmp.path(),
+        "src/lib.rs",
+        "pub trait Plugin {}\n\npub fn load(_plugin: &dyn Plugin) {}\n",
+    );
+    assert!(run_rsg(tmp.path(), &["init"]).status.success());
+
+    let (passed, json) = check_json(tmp.path(), &["--quick", "--fail-fast"]);
+    assert!(!passed, "expected manifest.explicit-publish failure");
+    assert_eq!(diagnostic_rules(&json), vec!["manifest.explicit-publish"]);
+
+    let manifest = read_file(tmp.path(), "Cargo.toml").replace(
+        "edition = \"2024\"\n",
+        "edition = \"2024\"\npublish = false\n",
+    );
+    write_file(tmp.path(), "Cargo.toml", &manifest);
+    let human = run_rsg(tmp.path(), &["check", "--quick"]);
+    let stdout = String::from_utf8_lossy(&human.stdout);
+    assert!(
+        human.status.success(),
+        "expected a passing check:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("src/lib.rs: plugin boundary"),
+        "a passing check must still report the exception:\n{stdout}"
     );
 }

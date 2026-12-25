@@ -6,16 +6,7 @@ use std::path::Path;
 use serde_json::Value;
 use tempfile::TempDir;
 
-use crate::support::{run_rsg, write_file};
-
-fn check_json(dir: &Path, extra_args: &[&str]) -> (bool, Value) {
-    let mut args = vec!["check", "--format", "json"];
-    args.extend_from_slice(extra_args);
-    let output = run_rsg(dir, &args);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let parsed: Value = serde_json::from_str(&stdout).expect("valid JSON from cargo rsg check");
-    (output.status.success(), parsed)
-}
+use crate::support::{check_json, run_rsg, write_file};
 
 fn diags_for_rule<'a>(json: &'a Value, rule: &str) -> Vec<&'a Value> {
     json["diagnostics"]
@@ -26,12 +17,12 @@ fn diags_for_rule<'a>(json: &'a Value, rule: &str) -> Vec<&'a Value> {
         .collect()
 }
 
-fn init_single_lib(dir: &Path, name: &str, publish: &str) {
+fn init_single_lib(dir: &Path, name: &str) {
     write_file(
         dir,
         "Cargo.toml",
         &format!(
-            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = {publish}\n"
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n"
         ),
     );
     write_file(dir, "src/lib.rs", "pub fn ok() {}\n");
@@ -75,7 +66,7 @@ allow-dyn-trait = [
     write_file(
         root,
         "crates/bin-only/Cargo.toml",
-        "[package]\nname = \"bin-only\"\nversion.workspace = true\nedition.workspace = true\n",
+        "[package]\nname = \"bin-only\"\nversion.workspace = true\nedition.workspace = true\npublish = true\n",
     );
     write_file(
         root,
@@ -162,6 +153,17 @@ pub mod local_shadow {
     pub fn local_err(_e: &dyn Error) {}
     pub fn local_fut(_f: &dyn Future) {}
 }
+
+pub mod local_mod_shadow {
+    pub mod error {
+        pub trait Error {}
+    }
+    pub fn mod_err(_e: &dyn error::Error) {}
+}
+pub mod shadow_future { pub mod future { pub trait Future {} } pub fn f(_e: &dyn future::Future) {} }
+pub mod shadow_ops { pub mod ops { pub trait Fn {} } pub type T = Box<dyn ops::Fn>; }
+pub mod shadow_std { pub mod std { pub mod error { pub trait Error {} } } pub fn f(_e: &dyn std::error::Error) {} }
+pub mod shadow_core { pub mod core { pub mod future { pub trait Future {} } } pub fn f(_e: &dyn core::future::Future) {} }
 ",
     );
     write_file(
@@ -240,6 +242,12 @@ pub fn cfg_test_stmt_and_arm(flag: bool) {
 
 pub fn macro_mention() -> &'static str { stringify!(dyn Service) }
 
+pub mod own_error_module {
+    pub mod error {}
+    pub fn absolute(_e: &dyn ::core::error::Error) {}
+    pub fn qualified(_e: &dyn std::error::Error) {}
+}
+
 #[cfg(test)]
 mod tests {
     use super::Service;
@@ -272,7 +280,7 @@ fn no_dyn_trait_enforces_scope_builtin_exceptions_bypasses_and_audited_metadata(
         .collect();
     assert_eq!(
         bad_lines,
-        vec![5, 6, 7, 8, 9, 10, 11, 12, 15, 22, 23],
+        vec![5, 6, 7, 8, 9, 10, 11, 12, 15, 22, 23, 30, 32, 33, 34, 35],
         "expected every dyn violation in bad.rs to be reported, got:\n{json}"
     );
 
@@ -355,7 +363,7 @@ allow-dyn-trait = [
 #[test]
 fn no_string_error_rejects_production_bypasses_and_ignores_exempt_contexts() {
     let tmp = TempDir::new().expect("tempdir");
-    init_single_lib(tmp.path(), "string_err_demo", "false");
+    init_single_lib(tmp.path(), "string_err_demo");
 
     write_file(
         tmp.path(),
@@ -404,6 +412,9 @@ fn cfg_test_fn() -> Result<(), String> { Ok(()) }
 mod tests {
     fn helper() -> Result<(), String> { Ok(()) }
 }
+pub fn k() -> crate::Result<(), String> { Ok(()) }
+pub mod shadow { pub mod result {} pub fn m() -> result::Result<(), String> { Ok(()) } }
+pub fn io_ok() -> std::io::Result<String> { Ok(String::new()) }
 ",
     );
     write_file(
@@ -420,7 +431,7 @@ mod tests {
         .collect();
     assert_eq!(
         lines,
-        vec![10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 23, 27],
+        vec![10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 23, 27, 45, 46],
         "unexpected ast.no-string-error lines:\n{json}"
     );
 }
@@ -428,7 +439,7 @@ mod tests {
 #[test]
 fn no_bool_param_rejects_multi_arg_bypasses_and_allows_single_arg_and_trait_impl() {
     let tmp = TempDir::new().expect("tempdir");
-    init_single_lib(tmp.path(), "bool_param_demo", "false");
+    init_single_lib(tmp.path(), "bool_param_demo");
 
     write_file(
         tmp.path(),
@@ -493,7 +504,7 @@ mod tests {
 #[test]
 fn no_impl_into_path_rejects_bypasses_and_allows_into_string_and_path() {
     let tmp = TempDir::new().expect("tempdir");
-    init_single_lib(tmp.path(), "into_path_demo", "false");
+    init_single_lib(tmp.path(), "into_path_demo");
 
     write_file(
         tmp.path(),
@@ -536,6 +547,9 @@ pub fn ok_as_ref_path(_p: impl AsRef<Path>) {}
 
 #[cfg(test)]
 fn cfg_test_helper(_p: impl Into<PathBuf>) {}
+pub trait Loads<P: Into<PathBuf>> { fn load(&self, p: P); }
+pub trait LoadsWhere<P> where P: Into<PathBuf> { fn load(&self, p: P) {} }
+pub trait LoadsString<P: Into<String>> { fn load(&self, p: P); }
 ",
     );
     write_file(
@@ -552,7 +566,7 @@ fn cfg_test_helper(_p: impl Into<PathBuf>) {}
         .collect();
     assert_eq!(
         lines,
-        vec![6, 7, 8, 9, 10, 11, 12, 13, 14, 18, 22],
+        vec![6, 7, 8, 9, 10, 11, 12, 13, 14, 18, 22, 39, 40],
         "unexpected ast.no-impl-into-path lines:\n{json}"
     );
 }

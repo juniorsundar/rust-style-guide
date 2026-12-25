@@ -123,11 +123,19 @@ fn collect_item_aliases<'ast>(item: &'ast Item, scope: &mut AliasScope<'ast>) {
             let name = item_type.ident.unraw().to_string();
             scope.type_aliases.insert(name, &item_type.ty);
         }
-    } else if let Item::Trait(item_trait) = item
-        && !attrs_have_cfg_test(&item_trait.attrs)
+    } else if let Item::Trait(item_trait) = item {
+        if !attrs_have_cfg_test(&item_trait.attrs) {
+            // Local trait definitions shadow std/core names like `Error` or `Future`.
+            let name = item_trait.ident.unraw().to_string();
+            scope
+                .use_aliases
+                .insert(name.clone(), vec!["self".to_owned(), name]);
+        }
+    } else if let Item::Mod(item_mod) = item
+        && !attrs_have_cfg_test(&item_mod.attrs)
     {
-        // Local trait definitions shadow std/core names like `Error` or `Future`.
-        let name = item_trait.ident.unraw().to_string();
+        // Local modules shadow std/core module prefixes like `error::Error` or `future::Future`.
+        let name = item_mod.ident.unraw().to_string();
         scope
             .use_aliases
             .insert(name.clone(), vec!["self".to_owned(), name]);

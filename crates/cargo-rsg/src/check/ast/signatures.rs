@@ -233,13 +233,13 @@ fn visit_path_args_for_string_error(
     }
 }
 
+/// Any path ending in `Result` counts, so crate aliases such as `crate::Result<T, String>` are
+/// caught. The caller requires two type arguments, which excludes `io::Result<T>`.
 fn is_result_path(path: &syn::Path, aliases: &AliasStack<'_>) -> bool {
-    let resolved = aliases.resolve_path(path);
-    let segments: Vec<&str> = resolved.iter().map(String::as_str).collect();
-    matches!(
-        segments.as_slice(),
-        ["Result"] | ["result", "Result"] | ["std" | "core", "result", "Result"]
-    )
+    aliases
+        .resolve_path(path)
+        .last()
+        .is_some_and(|segment| segment == "Result")
 }
 
 fn is_string_type(type_node: &Type, aliases: &AliasStack<'_>, depth: usize) -> bool {

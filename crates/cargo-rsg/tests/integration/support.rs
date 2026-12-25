@@ -105,6 +105,16 @@ pub(crate) fn generate_lockfile(dir: &Path) {
     assert!(status.success(), "cargo generate-lockfile failed");
 }
 
+/// Run `cargo-rsg rsg check --format json <extra_args...>` and parse the JSON report.
+pub(crate) fn check_json(dir: &Path, extra_args: &[&str]) -> (bool, Value) {
+    let mut args = vec!["check", "--format", "json"];
+    args.extend_from_slice(extra_args);
+    let output = run_rsg(dir, &args);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: Value = serde_json::from_str(&stdout).expect("valid JSON from cargo rsg check");
+    (output.status.success(), parsed)
+}
+
 /// Look up a named stage's status in a JSON `cargo rsg check` report.
 pub(crate) fn stage_status<'a>(json: &'a Value, name: &str) -> &'a str {
     json["stages"]

@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 
+use crate::baselines::AsyncClippyMode;
 use crate::baselines::{Profile, ProfileTarget, profile_baseline};
-use crate::check::config::{AsyncClippyMode, verify_clippy_file};
+use crate::check::config::verify_clippy_file;
 use crate::check::types::{CheckError, Diagnostic, Severity};
 use crate::reconcile::rel_to_root;
 use crate::workspace::{CrateTarget, MemberCrate, WorkspaceInfo};

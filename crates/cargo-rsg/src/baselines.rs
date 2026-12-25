@@ -141,6 +141,13 @@ pub struct ProfileBaseline {
     pub disallowed_methods: Vec<DisallowedMethod>,
 }
 
+/// Whether a managed `clippy.toml` carries the `async` profile's disallowed methods.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AsyncClippyMode {
+    Excluded,
+    Included,
+}
+
 /// Parsed Universal Core `clippy.toml` baseline.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]

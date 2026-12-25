@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use toml_edit::{Array, DocumentMut, Item, Table, value};
 
 use crate::baselines::{
-    DisallowedMethod, Profile, RUST_TOOLCHAIN_TOML, clippy_baseline, profile_baseline,
-    rustfmt_baseline, toolchain_baseline,
+    AsyncClippyMode, DisallowedMethod, Profile, RUST_TOOLCHAIN_TOML, clippy_baseline,
+    profile_baseline, rustfmt_baseline, toolchain_baseline,
 };
 use crate::reconcile::{ChangeKind, FileOp, MANAGED_BANNER, ReconcileError, rel_to_root};
 use crate::workspace::WorkspaceInfo;
@@ -23,12 +23,6 @@ pub(crate) fn plan_config_reconcile(ws: &WorkspaceInfo) -> Result<Vec<FileOp>, R
     Ok(ops)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AsyncClippyMethods {
-    Excluded,
-    Included,
-}
-
 fn plan_clippy_configs(ws: &WorkspaceInfo) -> Result<Vec<FileOp>, ReconcileError> {
     let mut ops = Vec::new();
 
@@ -39,9 +33,9 @@ fn plan_clippy_configs(ws: &WorkspaceInfo) -> Result<Vec<FileOp>, ReconcileError
             .first()
             .is_some_and(|member| !member.is_exempt && member.profiles.contains(&Profile::Async))
     {
-        AsyncClippyMethods::Included
+        AsyncClippyMode::Included
     } else {
-        AsyncClippyMethods::Excluded
+        AsyncClippyMode::Excluded
     };
     let root_clippy_content = render_clippy_toml(ws, root_async)?;
     let root_clippy_path = ws.workspace_root.join("clippy.toml");
@@ -63,7 +57,7 @@ fn plan_clippy_configs(ws: &WorkspaceInfo) -> Result<Vec<FileOp>, ReconcileError
         let needs_async_clippy = !member.is_exempt && member.profiles.contains(&Profile::Async);
 
         if needs_async_clippy {
-            let content = render_clippy_toml(ws, AsyncClippyMethods::Included)?;
+            let content = render_clippy_toml(ws, AsyncClippyMode::Included)?;
             if let Some(op) = plan_text_file(
                 ws,
                 local_path,
@@ -95,7 +89,7 @@ fn plan_clippy_configs(ws: &WorkspaceInfo) -> Result<Vec<FileOp>, ReconcileError
 
 fn render_clippy_toml(
     ws: &WorkspaceInfo,
-    async_methods: AsyncClippyMethods,
+    async_mode: AsyncClippyMode,
 ) -> Result<String, ReconcileError> {
     let base = clippy_baseline()?;
 
@@ -109,7 +103,7 @@ fn render_clippy_toml(
     let mut disallowed_methods: Vec<DisallowedMethod> = Vec::new();
     let mut seen_paths: HashSet<String> = HashSet::new();
 
-    if async_methods == AsyncClippyMethods::Included {
+    if async_mode == AsyncClippyMode::Included {
         let async_base = profile_baseline(Profile::Async)?;
         for method in async_base.disallowed_methods {
             if seen_paths.insert(method.path.clone()) {

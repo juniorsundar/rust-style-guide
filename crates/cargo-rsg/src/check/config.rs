@@ -4,8 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::baselines::{
-    DisallowedMethod, Profile, clippy_baseline, profile_baseline, rustfmt_baseline,
-    toolchain_baseline, workspace_lints_table,
+    AsyncClippyMode, DisallowedMethod, Profile, clippy_baseline, profile_baseline,
+    rustfmt_baseline, toolchain_baseline, workspace_lints_table,
 };
 use crate::check::types::{CheckError, Diagnostic, Severity};
 use crate::reconcile::{INSTALLED_VERSION, rel_to_root};
@@ -444,13 +444,6 @@ fn check_rustfmt(ws: &WorkspaceInfo, diagnostics: &mut Vec<Diagnostic>) -> Resul
     }
 
     Ok(())
-}
-
-/// Whether a `clippy.toml` file should include `async`-profile disallowed methods.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AsyncClippyMode {
-    Excluded,
-    Included,
 }
 
 fn check_root_clippy(
