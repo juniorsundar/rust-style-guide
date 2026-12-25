@@ -7,7 +7,9 @@ use std::process::Command;
 
 use crate::baselines::{Profile, profile_baseline};
 use crate::check::deny::run_deny_checks;
-use crate::check::types::{CheckError, Diagnostic, Severity, StageResult, StageStatus};
+use crate::check::types::{
+    CheckError, CheckOptions, Diagnostic, Severity, StageResult, StageStatus,
+};
 use crate::workspace::{ClippyCheck, MemberCrate, WorkspaceInfo};
 
 /// Run Stage 2 (`cargo fmt --all --check`, or scoped to non-exempt packages when ratcheting).
@@ -71,8 +73,7 @@ pub(crate) fn run_fmt_stage(ws: &WorkspaceInfo, diagnostics: &mut Vec<Diagnostic
 /// Run Stage 3 (`cargo clippy`, declarative `clippy-checks`, and profile feature-matrix checks).
 pub(crate) fn run_clippy_stage(
     ws: &WorkspaceInfo,
-    quick: bool,
-    locked: bool,
+    options: &CheckOptions,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(StageResult, bool), CheckError> {
     let mut failed = false;
@@ -86,7 +87,7 @@ pub(crate) fn run_clippy_stage(
         clippy_args.push("--no-deps");
     }
     clippy_args.push("--all-targets");
-    if locked {
+    if options.ci {
         clippy_args.push("--locked");
     }
     clippy_args.extend(["--", "-D", "warnings"]);
@@ -111,11 +112,11 @@ pub(crate) fn run_clippy_stage(
         }
     }
 
-    if !quick {
-        if run_declarative_clippy_checks(ws, locked, diagnostics) {
+    if !options.quick {
+        if run_declarative_clippy_checks(ws, options, diagnostics) {
             failed = true;
         }
-        if run_profile_feature_matrix_checks(ws, locked, diagnostics)? {
+        if run_profile_feature_matrix_checks(ws, options, diagnostics)? {
             failed = true;
         }
     }
@@ -139,9 +140,10 @@ pub(crate) fn run_clippy_stage(
 
 fn run_profile_feature_matrix_checks(
     ws: &WorkspaceInfo,
-    locked: bool,
+    options: &CheckOptions,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<bool, CheckError> {
+    let locked = options.ci;
     let mut failed = false;
     let has_exempt = has_exempt_members(ws);
 
@@ -209,7 +211,7 @@ fn requires_feature_matrix_check(member: &MemberCrate) -> Result<bool, CheckErro
 /// Run Stage 4 (`RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items`).
 pub(crate) fn run_doc_stage(
     ws: &WorkspaceInfo,
-    locked: bool,
+    options: &CheckOptions,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> StageResult {
     let mut args = vec!["doc", "--workspace"];
@@ -221,7 +223,7 @@ pub(crate) fn run_doc_stage(
         }
     }
     args.extend(["--no-deps", "--document-private-items"]);
-    if locked {
+    if options.ci {
         args.push("--locked");
     }
 
@@ -269,12 +271,12 @@ pub(crate) fn run_doc_stage(
 /// Run Stage 5 (`cargo test --workspace` and `cargo test --doc`).
 pub(crate) fn run_test_stage(
     ws: &WorkspaceInfo,
-    locked: bool,
+    options: &CheckOptions,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> StageResult {
     let mut ws_args = vec!["test", "--workspace"];
     let mut doc_args = vec!["test", "--doc"];
-    if locked {
+    if options.ci {
         ws_args.push("--locked");
         doc_args.push("--locked");
     }
@@ -398,13 +400,13 @@ fn run_semver_checks(
 
 fn run_declarative_clippy_checks(
     ws: &WorkspaceInfo,
-    locked: bool,
+    options: &CheckOptions,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> bool {
     let mut failed = false;
 
     for entry in &ws.metadata.clippy_checks {
-        let Some((args, label)) = build_declarative_clippy_args(ws, entry, locked) else {
+        let Some((args, label)) = build_declarative_clippy_args(ws, entry, options) else {
             continue;
         };
 
@@ -441,8 +443,9 @@ fn run_declarative_clippy_checks(
 fn build_declarative_clippy_args(
     ws: &WorkspaceInfo,
     entry: &ClippyCheck,
-    locked: bool,
+    options: &CheckOptions,
 ) -> Option<(Vec<String>, String)> {
+    let locked = options.ci;
     if entry.has_contradictory_features() {
         return None;
     }
@@ -580,7 +583,11 @@ fn is_publishable(manifest_path: &Path) -> Result<bool, CheckError> {
     match publish {
         toml::Value::Boolean(flag) => Ok(*flag),
         toml::Value::Array(registries) => Ok(!registries.is_empty()),
-        _ => Ok(true),
+        toml::Value::String(_)
+        | toml::Value::Integer(_)
+        | toml::Value::Float(_)
+        | toml::Value::Datetime(_)
+        | toml::Value::Table(_) => Ok(true),
     }
 }
 

@@ -12,7 +12,7 @@ fn init_crate(dir: &Path, name: &str, extra_manifest: &str, lib_rs: &str) {
         dir,
         "Cargo.toml",
         &format!(
-            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n{extra_manifest}"
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n{extra_manifest}"
         ),
     );
     write_file(dir, "src/lib.rs", lib_rs);

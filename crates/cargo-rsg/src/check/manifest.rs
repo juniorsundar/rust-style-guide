@@ -26,6 +26,8 @@ struct ResolvedMetadata {
 pub(crate) struct ManifestFacts {
     /// Non-publishable, binary-free workspace crates depended on solely via dev-dependencies.
     pub(crate) test_support_crates: HashSet<String>,
+    /// Non-exempt workspace crates subject to `ast.no-dyn-trait` (`publish = false` or no library target).
+    pub(crate) no_dyn_trait_crates: HashSet<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -87,13 +89,16 @@ pub(crate) fn check_manifests(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<ManifestFacts, CheckError> {
     check_integration_test_targets(ws, diagnostics);
+    check_explicit_publish(ws, diagnostics)?;
 
     let resolved = load_resolved_metadata(manifest_or_dir)?;
     check_default_features(ws, &resolved, diagnostics)?;
     check_workspace_dependency_depth(ws, &resolved, diagnostics);
     let test_support_crates = collect_test_support_crates(ws, &resolved);
+    let no_dyn_trait_crates = collect_no_dyn_trait_crates(ws, &resolved);
     Ok(ManifestFacts {
         test_support_crates,
+        no_dyn_trait_crates,
     })
 }
 
@@ -151,6 +156,60 @@ fn check_integration_test_targets(ws: &WorkspaceInfo, diagnostics: &mut Vec<Diag
             });
         }
     }
+}
+
+fn check_explicit_publish(
+    ws: &WorkspaceInfo,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<(), CheckError> {
+    for member in &ws.members {
+        if member.is_exempt || !member.has_lib_target() {
+            continue;
+        }
+
+        let raw = fs::read_to_string(&member.manifest_path).map_err(|source| CheckError::Io {
+            path: member.manifest_path.clone(),
+            source,
+        })?;
+        let Ok(parsed) = toml::from_str::<toml::Value>(&raw) else {
+            continue;
+        };
+
+        let has_explicit_publish = parsed
+            .get("package")
+            .and_then(toml::Value::as_table)
+            .and_then(|pkg| pkg.get("publish"))
+            .is_some_and(|val| match val {
+                toml::Value::Boolean(_) | toml::Value::Array(_) => true,
+                toml::Value::Table(tbl) => {
+                    tbl.get("workspace").and_then(toml::Value::as_bool) == Some(true)
+                }
+                toml::Value::String(_)
+                | toml::Value::Integer(_)
+                | toml::Value::Float(_)
+                | toml::Value::Datetime(_) => false,
+            });
+
+        if !has_explicit_publish {
+            diagnostics.push(Diagnostic {
+                rule: "manifest.explicit-publish".to_owned(),
+                severity: Severity::Error,
+                path: Some(rel_to_root(&ws.workspace_root, &member.manifest_path)),
+                line: None,
+                crate_name: Some(member.name.clone()),
+                message: format!(
+                    "library crate `{}` omits an explicit `publish` setting in Cargo.toml",
+                    member.name
+                ),
+                help: Some(
+                    "set `publish = false` for internal libraries or `publish = true` for published crates"
+                        .to_owned(),
+                ),
+            });
+        }
+    }
+
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -561,4 +620,36 @@ fn collect_test_support_crates(ws: &WorkspaceInfo, resolved: &ResolvedMetadata) 
     }
 
     exempt
+}
+
+fn collect_no_dyn_trait_crates(ws: &WorkspaceInfo, resolved: &ResolvedMetadata) -> HashSet<String> {
+    let member_id_set: HashSet<&str> = resolved
+        .workspace_members
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let pkg_by_name: HashMap<&str, &ResolvedPackage> = resolved
+        .packages
+        .iter()
+        .filter(|pkg| member_id_set.contains(pkg.id.as_str()))
+        .map(|pkg| (pkg.name.as_str(), pkg))
+        .collect();
+
+    let mut restricted = HashSet::new();
+    for member in &ws.members {
+        if member.is_exempt {
+            continue;
+        }
+        if !member.has_lib_target() {
+            restricted.insert(member.name.clone());
+            continue;
+        }
+        if let Some(pkg) = pkg_by_name.get(member.name.as_str())
+            && pkg.publish.as_ref().is_some_and(Vec::is_empty)
+        {
+            restricted.insert(member.name.clone());
+        }
+    }
+
+    restricted
 }

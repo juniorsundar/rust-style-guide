@@ -2,6 +2,7 @@
 name = "shop-worker"
 version.workspace = true
 edition.workspace = true
+publish = false
 
 [package.metadata.rust-style-guide]
 profiles = ["async"]

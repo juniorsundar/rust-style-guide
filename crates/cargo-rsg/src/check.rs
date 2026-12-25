@@ -14,7 +14,7 @@ mod types;
 
 pub use engine::run_check;
 pub use types::{
-    CheckError, CheckOptions, CheckReport, Diagnostic, DiffSummary, ExemptCrateReport,
-    LargeFileHint, OutputFormat, Severity, StageResult, StageStatus, SuppressionAudit,
-    SuppressionEntry, SuppressionKind,
+    AllowDynTraitReport, CheckError, CheckOptions, CheckReport, Diagnostic, DiffSummary,
+    ExemptCrateReport, LargeFileHint, OutputFormat, Severity, StageResult, StageStatus,
+    SuppressionAudit, SuppressionEntry, SuppressionKind,
 };

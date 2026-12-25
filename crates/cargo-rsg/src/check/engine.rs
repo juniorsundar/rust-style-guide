@@ -1,5 +1,6 @@
 //! Orchestration engine for `cargo rsg check`.
 
+use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::check::ast::{audit_exempt_suppressions, check_ast_and_audit};
@@ -12,7 +13,8 @@ use crate::check::pipeline::{
 use crate::check::profiles::check_profiles;
 use crate::check::source::{collect_and_check_sources, collect_exempt_sources};
 use crate::check::types::{
-    CheckError, CheckOptions, CheckReport, ExemptCrateReport, StageResult, StageStatus,
+    AllowDynTraitReport, CheckError, CheckOptions, CheckReport, ExemptCrateReport, StageResult,
+    StageStatus,
 };
 use crate::workspace::{discover_workspace, exempt_workspace_lints_advisory};
 
@@ -22,17 +24,7 @@ pub fn run_check(
     options: &CheckOptions,
 ) -> Result<CheckReport, CheckError> {
     let ws = discover_workspace(manifest_or_dir)?;
-
-    let mut exempt_crates: Vec<ExemptCrateReport> = ws
-        .metadata
-        .exempt_crates
-        .iter()
-        .map(|entry| ExemptCrateReport {
-            name: entry.name.clone(),
-            reason: entry.reason.clone(),
-        })
-        .collect();
-    exempt_crates.sort_by(|left, right| left.name.cmp(&right.name));
+    let (exempt_crates, allow_dyn_trait) = collect_metadata_reports(&ws);
 
     let mut diagnostics = Vec::new();
     let mut stages = Vec::new();
@@ -52,6 +44,7 @@ pub fn run_check(
         &ws,
         &source_files,
         &manifest_facts.test_support_crates,
+        &manifest_facts.no_dyn_trait_crates,
         &mut diagnostics,
     )?;
 
@@ -71,11 +64,15 @@ pub fn run_check(
         },
     });
 
-    let halted = options.fail_fast && stage1_failed;
+    let initial_state = if options.fail_fast && stage1_failed {
+        PipelineState::Halted
+    } else {
+        PipelineState::Running
+    };
     run_cargo_stages(
         &ws,
         options,
-        halted,
+        initial_state,
         &mut stages,
         &mut diagnostics,
         &mut advisory_notes,
@@ -84,8 +81,9 @@ pub fn run_check(
     // Stage 6: Suppression and exempt-crates audit summary.
     stages.push(run_audit_stage(
         &ws,
-        options.ci,
+        options,
         exempt_crates.len(),
+        allow_dyn_trait.len(),
         &mut suppressions,
     )?);
 
@@ -103,6 +101,7 @@ pub fn run_check(
         stages,
         advisory_notes,
         exempt_crates,
+        allow_dyn_trait,
         suppressions,
         large_files,
         diff_summary,
@@ -110,53 +109,70 @@ pub fn run_check(
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PipelineState {
+    Running,
+    Halted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MemberExemptionState {
+    SomeActive,
+    AllExempt,
+}
+
 fn run_cargo_stages(
     ws: &crate::workspace::WorkspaceInfo,
     options: &CheckOptions,
-    mut halted: bool,
+    mut state: PipelineState,
     stages: &mut Vec<StageResult>,
     diagnostics: &mut Vec<crate::check::types::Diagnostic>,
     advisory_notes: &mut Vec<String>,
 ) -> Result<(), CheckError> {
-    let all_exempt = !ws.members.is_empty() && ws.members.iter().all(|member| member.is_exempt);
+    let member_state = if !ws.members.is_empty() && ws.members.iter().all(|member| member.is_exempt)
+    {
+        MemberExemptionState::AllExempt
+    } else {
+        MemberExemptionState::SomeActive
+    };
 
-    if let Some(reason) = skip_reason(halted, all_exempt) {
+    if let Some(reason) = skip_reason(state, member_state) {
         stages.push(skipped_stage(2, "fmt", reason));
     } else {
         let fmt_result = run_fmt_stage(ws, diagnostics);
         if options.fail_fast && fmt_result.status == StageStatus::Failed {
-            halted = true;
+            state = PipelineState::Halted;
         }
         stages.push(fmt_result);
     }
 
     let mut compile_failed = false;
-    if let Some(reason) = skip_reason(halted, all_exempt) {
+    if let Some(reason) = skip_reason(state, member_state) {
         stages.push(skipped_stage(3, "clippy", reason));
     } else {
-        let (clippy_result, failed) = run_clippy_stage(ws, options.quick, options.ci, diagnostics)?;
+        let (clippy_result, failed) = run_clippy_stage(ws, options, diagnostics)?;
         compile_failed = failed;
         if options.fail_fast && failed {
-            halted = true;
+            state = PipelineState::Halted;
         }
         stages.push(clippy_result);
     }
 
     if options.quick {
         stages.push(skipped_stage(4, "doc", "skipped in --quick mode"));
-    } else if let Some(reason) = skip_reason(halted, all_exempt) {
+    } else if let Some(reason) = skip_reason(state, member_state) {
         stages.push(skipped_stage(4, "doc", reason));
     } else {
-        let doc_result = run_doc_stage(ws, options.ci, diagnostics);
+        let doc_result = run_doc_stage(ws, options, diagnostics);
         if options.fail_fast && doc_result.status == StageStatus::Failed {
-            halted = true;
+            state = PipelineState::Halted;
         }
         stages.push(doc_result);
     }
 
     if options.quick {
         stages.push(skipped_stage(5, "test", "skipped in --quick mode"));
-    } else if halted {
+    } else if state == PipelineState::Halted {
         stages.push(skipped_stage(5, "test", "stopped by --fail-fast"));
     } else if compile_failed {
         stages.push(skipped_stage(
@@ -165,15 +181,15 @@ fn run_cargo_stages(
             "skipped due to compilation failure in stage 3",
         ));
     } else {
-        let test_result = run_test_stage(ws, options.ci, diagnostics);
+        let test_result = run_test_stage(ws, options, diagnostics);
         if options.fail_fast && test_result.status == StageStatus::Failed {
-            halted = true;
+            state = PipelineState::Halted;
         }
         stages.push(test_result);
     }
 
     if options.ci {
-        if halted {
+        if state == PipelineState::Halted {
             stages.push(skipped_stage(6, "ci-tools", "stopped by --fail-fast"));
         } else {
             stages.push(run_ci_tools_stage(ws, diagnostics, advisory_notes)?);
@@ -184,10 +200,10 @@ fn run_cargo_stages(
 }
 
 /// Explain why Stages 2-4 should not run, if they should not.
-fn skip_reason(halted: bool, all_exempt: bool) -> Option<&'static str> {
-    if halted {
+fn skip_reason(state: PipelineState, member_state: MemberExemptionState) -> Option<&'static str> {
+    if state == PipelineState::Halted {
         Some("stopped by --fail-fast")
-    } else if all_exempt {
+    } else if member_state == MemberExemptionState::AllExempt {
         Some("all workspace members are exempt via exempt-crates")
     } else {
         None
@@ -196,14 +212,15 @@ fn skip_reason(halted: bool, all_exempt: bool) -> Option<&'static str> {
 
 fn run_audit_stage(
     ws: &crate::workspace::WorkspaceInfo,
-    ci: bool,
+    options: &CheckOptions,
     exempt_count: usize,
+    allow_dyn_count: usize,
     suppressions: &mut crate::check::types::SuppressionAudit,
 ) -> Result<StageResult, CheckError> {
     let exempt_sources = collect_exempt_sources(ws)?;
     audit_exempt_suppressions(&exempt_sources, suppressions)?;
 
-    let detail = if exempt_count == 0 {
+    let mut detail = if exempt_count == 0 {
         format!(
             "{} production, {} test suppressions, 0 exempt crate(s)",
             suppressions.production.len(),
@@ -218,13 +235,45 @@ fn run_audit_stage(
             suppressions.exempt_test.len(),
         )
     };
+    if allow_dyn_count > 0 {
+        // Writing to an in-memory `String` is infallible.
+        let _ = write!(detail, ", {allow_dyn_count} allow-dyn-trait exception(s)");
+    }
 
     Ok(StageResult {
-        stage: if ci { 7 } else { 6 },
+        stage: if options.ci { 7 } else { 6 },
         name: "audit".to_owned(),
         status: StageStatus::Passed,
         detail: Some(detail),
     })
+}
+
+fn collect_metadata_reports(
+    ws: &crate::workspace::WorkspaceInfo,
+) -> (Vec<ExemptCrateReport>, Vec<AllowDynTraitReport>) {
+    let mut exempt_crates: Vec<ExemptCrateReport> = ws
+        .metadata
+        .exempt_crates
+        .iter()
+        .map(|entry| ExemptCrateReport {
+            name: entry.name.clone(),
+            reason: entry.reason.clone(),
+        })
+        .collect();
+    exempt_crates.sort_by(|left, right| left.name.cmp(&right.name));
+
+    let mut allow_dyn_trait: Vec<AllowDynTraitReport> = ws
+        .metadata
+        .allow_dyn_trait
+        .iter()
+        .map(|entry| AllowDynTraitReport {
+            path: entry.path.clone(),
+            reason: entry.reason.clone(),
+        })
+        .collect();
+    allow_dyn_trait.sort();
+
+    (exempt_crates, allow_dyn_trait)
 }
 
 fn skipped_stage(stage: u8, name: &str, reason: &str) -> StageResult {

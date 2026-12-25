@@ -71,6 +71,8 @@ pub struct WorkspaceMetadata {
     pub allow_default_features: Vec<String>,
     /// Test names allowed to carry `#[ignore]`.
     pub allow_ignored_tests: Vec<String>,
+    /// Audited file paths permitted to use `dyn` trait objects despite `ast.no-dyn-trait`.
+    pub allow_dyn_trait: Vec<AllowDynTrait>,
     /// Project-local additive Clippy overrides.
     pub clippy: ClippyMetadataOverrides,
     /// Additional declarative `cargo clippy` passes run in Stage 3 (full check and `--ci`).
@@ -137,6 +139,16 @@ pub struct ExemptCrate {
     pub reason: String,
 }
 
+/// An audited `ast.no-dyn-trait` exception entry in workspace metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AllowDynTrait {
+    /// Workspace-relative file or directory path permitted to use `dyn` trait objects.
+    pub path: String,
+    /// Required justification for the exception.
+    pub reason: String,
+}
+
 /// Project-local additive Clippy overrides propagated to root and merged crate-local `clippy.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case", default)]
@@ -164,6 +176,20 @@ pub struct MemberCrate {
     pub targets: Vec<CrateTarget>,
     /// True when this crate is listed in `exempt-crates`.
     pub is_exempt: bool,
+}
+
+impl MemberCrate {
+    /// True when this crate declares any library target (including `proc-macro`).
+    pub(crate) fn has_lib_target(&self) -> bool {
+        self.targets.iter().any(|target| {
+            target.kinds.iter().any(|kind| {
+                matches!(
+                    kind.as_str(),
+                    "lib" | "rlib" | "dylib" | "cdylib" | "staticlib" | "proc-macro"
+                )
+            })
+        })
+    }
 }
 
 /// A Cargo build target belonging to a member crate.

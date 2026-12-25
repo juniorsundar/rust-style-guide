@@ -5,8 +5,9 @@ use syn::spanned::Spanned;
 use syn::{Attribute, File, Lit, Meta};
 
 use crate::check::ast::cfg::{
-    CfgPredicate, ident_is, path_is_ident, path_to_string, predicates_allow_conditional_ignore,
-    visit_cfg_attr_items, visit_cfg_attr_items_with_predicates,
+    CfgPredicate, TestGating, ident_is, path_is_ident, path_to_string,
+    predicates_allow_conditional_ignore, visit_cfg_attr_items,
+    visit_cfg_attr_items_with_predicates,
 };
 use crate::check::source::{SourceFileEntry, TargetRootKind};
 use crate::check::types::{Diagnostic, Severity, SuppressionKind};
@@ -38,7 +39,7 @@ pub(super) fn check_crate_root_suppressions(
 
     for attr in &syntax.attrs {
         let mut parsed = Vec::new();
-        extract_suppressions(attr, false, &mut parsed);
+        extract_suppressions(attr, TestGating::Production, &mut parsed);
         for sup in parsed {
             if is_allowed_test_root_suppression(entry, &sup) {
                 continue;
@@ -80,24 +81,20 @@ fn is_allowed_test_root_suppression(entry: &SourceFileEntry, sup: &ParsedSuppres
 
 pub(super) fn extract_suppressions(
     attr: &Attribute,
-    cfg_test_gated: bool,
+    gating: TestGating,
     out: &mut Vec<ParsedSuppression>,
 ) {
     let line = attr.span().start().line;
     if path_is_ident(attr.path(), "allow") {
-        if let Some(sup) =
-            parse_suppression_meta(attr, SuppressionKind::Allow, line, cfg_test_gated)
-        {
+        if let Some(sup) = parse_suppression_meta(attr, SuppressionKind::Allow, line, gating) {
             out.push(sup);
         }
     } else if path_is_ident(attr.path(), "expect") {
-        if let Some(sup) =
-            parse_suppression_meta(attr, SuppressionKind::Expect, line, cfg_test_gated)
-        {
+        if let Some(sup) = parse_suppression_meta(attr, SuppressionKind::Expect, line, gating) {
             out.push(sup);
         }
     } else if path_is_ident(attr.path(), "cfg_attr") {
-        parse_cfg_attr_suppressions(attr, line, cfg_test_gated, out);
+        parse_cfg_attr_suppressions(attr, line, gating, out);
     }
 }
 
@@ -105,19 +102,19 @@ fn parse_suppression_meta(
     attr: &Attribute,
     kind: SuppressionKind,
     line: usize,
-    cfg_test_gated: bool,
+    gating: TestGating,
 ) -> Option<ParsedSuppression> {
     let Meta::List(list) = &attr.meta else {
         return None;
     };
-    parse_suppression_tokens(list.tokens.clone(), kind, line, cfg_test_gated)
+    parse_suppression_tokens(list.tokens.clone(), kind, line, gating)
 }
 
 fn parse_suppression_tokens(
     tokens: TokenStream,
     kind: SuppressionKind,
     line: usize,
-    cfg_test_gated: bool,
+    gating: TestGating,
 ) -> Option<ParsedSuppression> {
     let mut lints = Vec::new();
     let mut reason = None;
@@ -148,29 +145,29 @@ fn parse_suppression_tokens(
         lints,
         reason,
         line,
-        cfg_test_gated,
+        cfg_test_gated: gating.is_test_only(),
     })
 }
 
 fn parse_cfg_attr_suppressions(
     attr: &Attribute,
     line: usize,
-    cfg_test_gated: bool,
+    gating: TestGating,
     out: &mut Vec<ParsedSuppression>,
 ) {
     let Meta::List(list) = &attr.meta else {
         return;
     };
-    parse_cfg_attr_tokens(&list.tokens, line, cfg_test_gated, out);
+    parse_cfg_attr_tokens(&list.tokens, line, gating, out);
 }
 
 fn parse_cfg_attr_tokens(
     tokens: &TokenStream,
     line: usize,
-    cfg_test_gated: bool,
+    gating: TestGating,
     out: &mut Vec<ParsedSuppression>,
 ) {
-    visit_cfg_attr_items(tokens, cfg_test_gated, &mut |attr_tokens, test_gated| {
+    visit_cfg_attr_items(tokens, gating, &mut |attr_tokens, test_gating| {
         let mut iter = attr_tokens.into_iter();
         let (Some(TokenTree::Ident(name)), Some(TokenTree::Group(args)), None) =
             (iter.next(), iter.next(), iter.next())
@@ -180,13 +177,13 @@ fn parse_cfg_attr_tokens(
 
         if ident_is(&name, "allow") {
             if let Some(sup) =
-                parse_suppression_tokens(args.stream(), SuppressionKind::Allow, line, test_gated)
+                parse_suppression_tokens(args.stream(), SuppressionKind::Allow, line, test_gating)
             {
                 out.push(sup);
             }
         } else if ident_is(&name, "expect")
             && let Some(sup) =
-                parse_suppression_tokens(args.stream(), SuppressionKind::Expect, line, test_gated)
+                parse_suppression_tokens(args.stream(), SuppressionKind::Expect, line, test_gating)
         {
             out.push(sup);
         }
@@ -211,7 +208,7 @@ pub(super) fn find_unapproved_ignore_line(attrs: &[Attribute]) -> Option<usize> 
         let mut found_unapproved = false;
         visit_cfg_attr_items_with_predicates(
             &list.tokens,
-            false,
+            TestGating::Production,
             &mut |attr_tokens, _, enclosing_predicates| {
                 if found_unapproved || !attr_tokens_is_ignore(&attr_tokens) {
                     return;

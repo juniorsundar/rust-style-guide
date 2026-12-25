@@ -31,6 +31,7 @@ fn setup_vendor_deps(root: &Path) {
 name = "dep-with-default"
 version = "0.1.0"
 edition = "2024"
+publish = false
 
 [features]
 default = ["std"]
@@ -46,6 +47,7 @@ std = []
 name = "dep-no-default"
 version = "0.1.0"
 edition = "2024"
+publish = false
 "#,
     );
     write_file(root, "vendor/dep-no-default/src/lib.rs", "//! Fixture.\n");
@@ -57,6 +59,7 @@ edition = "2024"
 name = "dep-allowlisted"
 version = "0.1.0"
 edition = "2024"
+publish = false
 
 [features]
 default = ["std"]
@@ -74,6 +77,7 @@ fn setup_workspace_members(root: &Path) {
 name = "core-lib"
 version = "0.1.0"
 edition = "2024"
+publish = false
 
 [dependencies]
 dep-with-default = { path = "../../vendor/dep-with-default", default-features = false }
@@ -105,6 +109,7 @@ profiles = ["library"]
 name = "svc-async"
 version = "0.1.0"
 edition = "2024"
+publish = false
 
 [dependencies]
 core-lib = { path = "../core-lib" }
@@ -126,6 +131,7 @@ profiles = ["async"]
 name = "legacy-exempt"
 version = "0.1.0"
 edition = "2024"
+publish = false
 
 [dependencies]
 dep-with-default = { path = "../../vendor/dep-with-default" }

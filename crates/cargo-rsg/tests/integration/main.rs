@@ -9,6 +9,8 @@ mod check_custom_sources;
 mod check_deny_and_clippy_checks;
 mod check_exempt_ratchet;
 mod check_module_reachability;
+mod check_one_way_ast;
+mod check_one_way_lints_and_publish;
 mod check_pipeline;
 mod check_test_only_children;
 mod contract;

@@ -280,19 +280,7 @@ fn print_check_human(report: &CheckReport) {
         }
     }
 
-    if !report.advisory_notes.is_empty() {
-        println!("advisory notes ({}):", report.advisory_notes.len());
-        for note in &report.advisory_notes {
-            println!("  - {note}");
-        }
-    }
-
-    if !report.exempt_crates.is_empty() {
-        println!("exempt crates ({}):", report.exempt_crates.len());
-        for exempt in &report.exempt_crates {
-            println!("  - {}: {}", exempt.name, exempt.reason);
-        }
-    }
+    print_check_metadata_human(report);
 
     for diag in &report.diagnostics {
         println!("error[{}]: {}", diag.rule, diag.message);
@@ -343,6 +331,32 @@ fn print_check_human(report: &CheckReport) {
                 "s"
             }
         );
+    }
+}
+
+fn print_check_metadata_human(report: &CheckReport) {
+    if !report.advisory_notes.is_empty() {
+        println!("advisory notes ({}):", report.advisory_notes.len());
+        for note in &report.advisory_notes {
+            println!("  - {note}");
+        }
+    }
+
+    if !report.exempt_crates.is_empty() {
+        println!("exempt crates ({}):", report.exempt_crates.len());
+        for exempt in &report.exempt_crates {
+            println!("  - {}: {}", exempt.name, exempt.reason);
+        }
+    }
+
+    if !report.allow_dyn_trait.is_empty() {
+        println!(
+            "allow-dyn-trait exceptions ({}):",
+            report.allow_dyn_trait.len()
+        );
+        for entry in &report.allow_dyn_trait {
+            println!("  - {}: {}", entry.path, entry.reason);
+        }
     }
 }
 

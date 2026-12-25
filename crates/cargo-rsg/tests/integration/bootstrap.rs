@@ -271,12 +271,10 @@ profiles = ["{bad_profile}"]
         write_file(dir.path(), "src/lib.rs", "");
 
         let err = discover_workspace(dir.path()).expect_err("expected profile error");
-        match err {
-            DiscoveryError::InvalidProfile { crate_name, source } => {
-                assert_eq!(crate_name, "bad-crate");
-                assert_eq!(source, expected);
-            }
-            other => panic!("unexpected error variant: {other:?}"),
-        }
+        let DiscoveryError::InvalidProfile { crate_name, source } = err else {
+            panic!("unexpected error variant: {err:?}");
+        };
+        assert_eq!(crate_name, "bad-crate");
+        assert_eq!(source, expected);
     }
 }

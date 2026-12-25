@@ -12,7 +12,9 @@ fn init_clean_single_crate(dir: &Path, name: &str) {
     write_file(
         dir,
         "Cargo.toml",
-        &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"),
+        &format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n"
+        ),
     );
     write_file(dir, "src/lib.rs", "pub fn answer() -> u32 {\n    42\n}\n");
     let init = run_rsg(dir, &["init"]);
@@ -159,7 +161,7 @@ fn seed_positive_edge_case_workspace(root: &Path) {
     write_file(
         root,
         "crates/core_lib/Cargo.toml",
-        "[package]\nname = \"core_lib\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[features]\nslow-tests = []\n",
+        "[package]\nname = \"core_lib\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[features]\nslow-tests = []\n",
     );
     write_file(
         root,
@@ -200,7 +202,7 @@ mod tests {
     write_file(
         root,
         "crates/macro_crate/Cargo.toml",
-        "[package]\nname = \"macro_crate\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\nproc-macro = true\n",
+        "[package]\nname = \"macro_crate\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[lib]\nproc-macro = true\n",
     );
     write_file(
         root,
@@ -215,7 +217,7 @@ mod tests {
     write_file(
         root,
         "crates/legacy_exempt/Cargo.toml",
-        "[package]\nname = \"legacy_exempt\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lints]\n",
+        "[package]\nname = \"legacy_exempt\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[lints]\n",
     );
     write_file(
         root,
@@ -250,7 +252,7 @@ fn ast_honors_positive_edge_cases_raw_strings_proc_macro_feature_ignores_and_out
     write_file(
         tmp.path(),
         "crates/legacy_exempt/Cargo.toml",
-        "[package]\nname = \"legacy_exempt\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lints]\n",
+        "[package]\nname = \"legacy_exempt\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[lints]\n",
     );
 
     let (passed, json) = check_json(tmp.path(), &[]);

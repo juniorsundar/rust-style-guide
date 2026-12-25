@@ -26,7 +26,7 @@ fn create_two_crate_workspace(
         dir.path(),
         "crates/alpha/Cargo.toml",
         &format!(
-            "[package]\nname = \"alpha\"\nversion = \"0.1.0\"\nedition = \"2024\"\n{alpha_extra}"
+            "[package]\nname = \"alpha\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n{alpha_extra}"
         ),
     );
     write_file(dir.path(), "crates/alpha/src/lib.rs", alpha_lib_rs);
@@ -35,7 +35,7 @@ fn create_two_crate_workspace(
         dir.path(),
         "crates/beta/Cargo.toml",
         &format!(
-            "[package]\nname = \"beta\"\nversion = \"0.1.0\"\nedition = \"2024\"\n{beta_extra}"
+            "[package]\nname = \"beta\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n{beta_extra}"
         ),
     );
     write_file(dir.path(), "crates/beta/src/lib.rs", beta_lib_rs);
@@ -85,7 +85,7 @@ fn create_partially_exempt_dep_workspace(dir: &TempDir) {
     write_file(
         dir.path(),
         "crates/legacy/Cargo.toml",
-        "[package]\nname = \"legacy\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[package]\nname = \"legacy\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
     );
     write_file(
         dir.path(),
@@ -95,7 +95,7 @@ fn create_partially_exempt_dep_workspace(dir: &TempDir) {
     write_file(
         dir.path(),
         "crates/active/Cargo.toml",
-        "[package]\nname = \"active\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nlegacy = { path = \"../legacy\" }\n",
+        "[package]\nname = \"active\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[dependencies]\nlegacy = { path = \"../legacy\" }\n",
     );
     write_file(
         dir.path(),
@@ -153,7 +153,7 @@ fn init_ratchet_and_sync_preserve_workspace_lints_on_exempt_crates_with_advisory
     write_file(
         dir.path(),
         "crates/alpha/Cargo.toml",
-        "[package]\nname = \"alpha\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[package]\nname = \"alpha\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
     );
     unexempt_crate(dir.path(), "alpha");
     let restore_out = run_rsg(dir.path(), &["sync"]);
@@ -320,7 +320,7 @@ fn stage_6_audits_exempt_suppressions_separately_with_zero_stage_1_errors() {
     write_file(
         dir.path(),
         "crates/active/Cargo.toml",
-        "[package]\nname = \"active\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[package]\nname = \"active\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
     );
     write_file(
         dir.path(),
@@ -330,7 +330,7 @@ fn stage_6_audits_exempt_suppressions_separately_with_zero_stage_1_errors() {
     write_file(
         dir.path(),
         "crates/legacy/Cargo.toml",
-        "[package]\nname = \"legacy\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[package]\nname = \"legacy\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
     );
     write_file(
         dir.path(),

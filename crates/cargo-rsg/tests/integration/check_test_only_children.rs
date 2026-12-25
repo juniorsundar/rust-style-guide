@@ -11,7 +11,9 @@ fn init_clean_single_crate(dir: &Path, name: &str) {
     write_file(
         dir,
         "Cargo.toml",
-        &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"),
+        &format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n"
+        ),
     );
     write_file(dir, "src/lib.rs", "pub fn answer() -> u32 {\n    42\n}\n");
     let init = run_rsg(dir, &["init"]);

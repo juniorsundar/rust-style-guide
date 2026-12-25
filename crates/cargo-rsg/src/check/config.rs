@@ -26,6 +26,7 @@ pub(crate) fn check_configs(
     check_rustfmt(ws, diagnostics)?;
     check_root_clippy(ws, diagnostics)?;
     check_clippy_checks(ws, diagnostics);
+    check_allow_dyn_trait(ws, diagnostics);
     Ok(())
 }
 
@@ -445,20 +446,32 @@ fn check_rustfmt(ws: &WorkspaceInfo, diagnostics: &mut Vec<Diagnostic>) -> Resul
     Ok(())
 }
 
+/// Whether a `clippy.toml` file should include `async`-profile disallowed methods.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AsyncClippyMode {
+    Excluded,
+    Included,
+}
+
 fn check_root_clippy(
     ws: &WorkspaceInfo,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(), CheckError> {
-    let single_crate_async = ws.is_single_crate
+    let async_mode = if ws.is_single_crate
         && ws
             .members
             .first()
-            .is_some_and(|member| !member.is_exempt && member.profiles.contains(&Profile::Async));
+            .is_some_and(|member| !member.is_exempt && member.profiles.contains(&Profile::Async))
+    {
+        AsyncClippyMode::Included
+    } else {
+        AsyncClippyMode::Excluded
+    };
     let path = ws.workspace_root.join("clippy.toml");
     verify_clippy_file(
         ws,
         &path,
-        single_crate_async,
+        async_mode,
         None,
         "config.clippy-missing",
         "config.clippy-drift",
@@ -467,11 +480,11 @@ fn check_root_clippy(
 }
 
 /// Verify that a managed `clippy.toml` (root or merged crate-local) matches Universal Core,
-/// project-local metadata overrides, and (when `include_async` is true) `async` profile methods.
+/// project-local metadata overrides, and (when `async_mode` is `Included`) `async` profile methods.
 pub(crate) fn verify_clippy_file(
     ws: &WorkspaceInfo,
     path: &Path,
-    include_async: bool,
+    async_mode: AsyncClippyMode,
     crate_name: Option<String>,
     missing_rule: &str,
     drift_rule: &str,
@@ -517,7 +530,7 @@ pub(crate) fn verify_clippy_file(
     let mut drift_reasons = Vec::new();
     check_clippy_scalars(&parsed, &base, &mut drift_reasons);
     check_clippy_disallowed_names(&parsed, &base, ws, &mut drift_reasons);
-    check_clippy_disallowed_methods(&parsed, ws, include_async, &mut drift_reasons)?;
+    check_clippy_disallowed_methods(&parsed, ws, async_mode, &mut drift_reasons)?;
 
     if !drift_reasons.is_empty() {
         diagnostics.push(Diagnostic {
@@ -621,7 +634,7 @@ fn check_clippy_disallowed_names(
 fn check_clippy_disallowed_methods(
     parsed: &toml::Value,
     ws: &WorkspaceInfo,
-    include_async: bool,
+    async_mode: AsyncClippyMode,
     reasons: &mut Vec<String>,
 ) -> Result<(), CheckError> {
     let actual_methods: Vec<DisallowedMethod> = parsed
@@ -634,7 +647,7 @@ fn check_clippy_disallowed_methods(
         });
 
     let mut expected_methods = Vec::new();
-    if include_async {
+    if async_mode == AsyncClippyMode::Included {
         expected_methods.extend(profile_baseline(Profile::Async)?.disallowed_methods);
     }
     expected_methods.extend(ws.metadata.clippy.disallowed_methods.iter().cloned());
@@ -701,6 +714,56 @@ fn check_clippy_checks(ws: &WorkspaceInfo, diagnostics: &mut Vec<Diagnostic>) {
                 ),
                 help: Some(
                     "Either use `all-features = true` alone or specify explicit `features` without `all-features`.".to_owned(),
+                ),
+            });
+        }
+    }
+}
+
+fn check_allow_dyn_trait(ws: &WorkspaceInfo, diagnostics: &mut Vec<Diagnostic>) {
+    let manifest_rel = PathBuf::from("Cargo.toml");
+    for (idx, entry) in ws.metadata.allow_dyn_trait.iter().enumerate() {
+        let entry_num = idx + 1;
+        let trimmed_path = entry.path.trim();
+        let normalized = trimmed_path.trim_start_matches("./").trim_end_matches('/');
+        let invalid_path = normalized.is_empty()
+            || normalized == "."
+            || Path::new(trimmed_path).is_absolute()
+            || Path::new(normalized)
+                .components()
+                .any(|comp| matches!(comp, std::path::Component::ParentDir));
+
+        if invalid_path {
+            diagnostics.push(Diagnostic {
+                rule: "config.allow-dyn-trait-invalid".to_owned(),
+                severity: Severity::Error,
+                path: Some(manifest_rel.clone()),
+                line: None,
+                crate_name: None,
+                message: format!(
+                    "`allow-dyn-trait[{entry_num}]` must specify a non-empty workspace-relative path (found `{}`)",
+                    entry.path
+                ),
+                help: Some(
+                    "Set `path` to a specific workspace-relative file or directory path (for example `crates/app/src/bridge.rs`)."
+                        .to_owned(),
+                ),
+            });
+        }
+
+        if entry.reason.trim().is_empty() {
+            diagnostics.push(Diagnostic {
+                rule: "config.allow-dyn-trait-invalid".to_owned(),
+                severity: Severity::Error,
+                path: Some(manifest_rel.clone()),
+                line: None,
+                crate_name: None,
+                message: format!(
+                    "`allow-dyn-trait[{entry_num}]` for `{}` must include a non-empty `reason`",
+                    entry.path
+                ),
+                help: Some(
+                    "Document why `dyn` trait objects are required at this boundary.".to_owned(),
                 ),
             });
         }

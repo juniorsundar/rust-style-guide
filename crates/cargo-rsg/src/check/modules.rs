@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use syn::ext::IdentExt;
 use syn::{Attribute, Expr, ExprLit, Item, Lit, Meta, MetaNameValue};
 
-use crate::check::ast::{attrs_have_cfg_test, path_is_ident, visit_cfg_attr_items};
+use crate::check::ast::{TestGating, attrs_have_cfg_test, path_is_ident, visit_cfg_attr_items};
 use crate::check::source::{TargetRootKind, is_generated_path};
 use crate::reconcile::rel_to_root;
 use crate::workspace::{CrateTarget, MemberCrate, WorkspaceInfo};
@@ -83,7 +83,14 @@ pub(crate) fn traverse_target_modules(
         let (file_path, in_test_context, loaded_via_path) = state;
         let file = file_cache
             .entry((file_path.clone(), loaded_via_path))
-            .or_insert_with(|| extract_file_mods(member, &file_path, loaded_via_path, &path_ctx));
+            .or_insert_with(|| {
+                let load_mode = if loaded_via_path {
+                    ModuleLoadMode::ViaPathAttr
+                } else {
+                    ModuleLoadMode::Standard
+                };
+                extract_file_mods(member, &file_path, load_mode, &path_ctx)
+            });
 
         let is_test = in_test_context || file.is_cfg_test;
         for edge in &file.edges {
@@ -140,10 +147,22 @@ fn target_contexts(target: &CrateTarget) -> (bool, bool) {
     (is_prod, is_test)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModuleLoadMode {
+    Standard,
+    ViaPathAttr,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InlineModNesting {
+    FileRoot,
+    InlineMod,
+}
+
 fn extract_file_mods(
     member: &MemberCrate,
     file_path: &Path,
-    loaded_via_path: bool,
+    load_mode: ModuleLoadMode,
     path_ctx: &PathContext<'_>,
 ) -> FileMods {
     let Ok(content) = fs::read_to_string(file_path) else {
@@ -156,7 +175,7 @@ fn extract_file_mods(
         return FileMods::default();
     };
 
-    let behaves_like_mod_rs = loaded_via_path
+    let behaves_like_mod_rs = load_mode == ModuleLoadMode::ViaPathAttr
         || target_root_kind_for_file(member, file_path).is_crate_root()
         || file_path.file_name().and_then(|name| name.to_str()) == Some("mod.rs");
     let mod_base_dir = if behaves_like_mod_rs {
@@ -172,8 +191,8 @@ fn extract_file_mods(
         &syntax.items,
         file_dir,
         &mod_base_dir,
-        false,
-        false,
+        InlineModNesting::FileRoot,
+        TestGating::Production,
         path_ctx,
         &mut edges,
     );
@@ -187,22 +206,26 @@ fn collect_mod_edges(
     items: &[Item],
     file_dir: &Path,
     mod_base_dir: &Path,
-    in_inline_mod: bool,
-    in_cfg_test: bool,
+    nesting: InlineModNesting,
+    gating: TestGating,
     path_ctx: &PathContext<'_>,
     out_edges: &mut Vec<ModEdge>,
 ) {
-    let path_base_dir = if in_inline_mod {
-        mod_base_dir
-    } else {
-        file_dir
+    let path_base_dir = match nesting {
+        InlineModNesting::InlineMod => mod_base_dir,
+        InlineModNesting::FileRoot => file_dir,
     };
 
     for item in items {
         let Item::Mod(item_mod) = item else {
             continue;
         };
-        let mod_is_test = in_cfg_test || attrs_have_cfg_test(&item_mod.attrs);
+        let mod_is_test = gating.is_test_only() || attrs_have_cfg_test(&item_mod.attrs);
+        let mod_gating = if mod_is_test {
+            TestGating::TestOnly
+        } else {
+            TestGating::Production
+        };
         let ident = item_mod.ident.unraw().to_string();
         let path_attrs = extract_path_attrs(&item_mod.attrs);
         let has_unconditional_path = path_attrs.iter().any(|attr| !attr.is_conditional);
@@ -210,12 +233,17 @@ fn collect_mod_edges(
         if let Some((_, inner_items)) = &item_mod.content {
             for attr in &path_attrs {
                 let next_dir = path_base_dir.join(&attr.rel);
+                let attr_gating = if mod_is_test || attr.is_test {
+                    TestGating::TestOnly
+                } else {
+                    TestGating::Production
+                };
                 collect_mod_edges(
                     inner_items,
                     file_dir,
                     &next_dir,
-                    true,
-                    mod_is_test || attr.is_test,
+                    InlineModNesting::InlineMod,
+                    attr_gating,
                     path_ctx,
                     out_edges,
                 );
@@ -226,8 +254,8 @@ fn collect_mod_edges(
                     inner_items,
                     file_dir,
                     &next_dir,
-                    true,
-                    mod_is_test,
+                    InlineModNesting::InlineMod,
+                    mod_gating,
                     path_ctx,
                     out_edges,
                 );
@@ -291,7 +319,9 @@ pub(crate) fn normalize_abs_path(path: &Path) -> PathBuf {
             Component::ParentDir => {
                 normalized.pop();
             }
-            other => normalized.push(other.as_os_str()),
+            other @ (Component::Prefix(_) | Component::RootDir | Component::Normal(_)) => {
+                normalized.push(other.as_os_str());
+            }
         }
     }
     normalized
@@ -313,18 +343,22 @@ fn extract_path_attrs(attrs: &[Attribute]) -> Vec<PathAttr> {
         } else if path_is_ident(attr.path(), "cfg_attr")
             && let Meta::List(list) = &attr.meta
         {
-            visit_cfg_attr_items(&list.tokens, false, &mut |attr_tokens, test_gated| {
-                if let Ok(nv) = syn::parse2::<MetaNameValue>(attr_tokens)
-                    && path_is_ident(&nv.path, "path")
-                    && let Some(rel) = path_name_value_str(&nv)
-                {
-                    out.push(PathAttr {
-                        rel,
-                        is_test: test_gated,
-                        is_conditional: true,
-                    });
-                }
-            });
+            visit_cfg_attr_items(
+                &list.tokens,
+                TestGating::Production,
+                &mut |attr_tokens, test_gating| {
+                    if let Ok(nv) = syn::parse2::<MetaNameValue>(attr_tokens)
+                        && path_is_ident(&nv.path, "path")
+                        && let Some(rel) = path_name_value_str(&nv)
+                    {
+                        out.push(PathAttr {
+                            rel,
+                            is_test: test_gating.is_test_only(),
+                            is_conditional: true,
+                        });
+                    }
+                },
+            );
         }
     }
     out

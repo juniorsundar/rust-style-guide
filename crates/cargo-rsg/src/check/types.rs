@@ -101,6 +101,15 @@ pub struct ExemptCrateReport {
     pub reason: String,
 }
 
+/// Transparent report entry for an audited `allow-dyn-trait` exception.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct AllowDynTraitReport {
+    /// Workspace-relative path exempted from `ast.no-dyn-trait`.
+    pub path: String,
+    /// Documented justification from workspace metadata.
+    pub reason: String,
+}
+
 /// Attribute kind for a recorded lint suppression.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -184,6 +193,9 @@ pub struct CheckReport {
     pub advisory_notes: Vec<String>,
     /// Crates skipped from member-level enforcement due to `exempt-crates`.
     pub exempt_crates: Vec<ExemptCrateReport>,
+    /// Audited `allow-dyn-trait` exceptions from workspace metadata.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub allow_dyn_trait: Vec<AllowDynTraitReport>,
     /// Deterministic Production versus Test suppression audit summary.
     pub suppressions: SuppressionAudit,
     /// Non-blocking large-file hints.

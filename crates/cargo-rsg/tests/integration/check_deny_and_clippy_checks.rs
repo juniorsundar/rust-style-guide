@@ -58,7 +58,9 @@ exempt-crates = [
         write_file(
             root,
             &format!("crates/{name}/Cargo.toml"),
-            &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"),
+            &format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n"
+            ),
         );
         write_file(
             root,
@@ -100,7 +102,7 @@ clippy-checks = [
     write_file(
         root,
         "crates/exempt-dep/Cargo.toml",
-        "[package]\nname = \"exempt-dep\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[package]\nname = \"exempt-dep\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
     );
     write_file(
         root,
@@ -115,6 +117,7 @@ clippy-checks = [
 name = "active-app"
 version = "0.1.0"
 edition = "2024"
+publish = false
 
 [features]
 default = ["std-mode"]
@@ -246,7 +249,7 @@ fn stage_6_skips_single_crate_root_duplication_and_rejects_invalid_or_empty_crat
     write_file(
         single.path(),
         "Cargo.toml",
-        "[package]\nname = \"solo-crate\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[package]\nname = \"solo-crate\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
     );
     write_file(
         single.path(),
@@ -404,7 +407,7 @@ clippy-checks = [
     write_file(
         ws.path(),
         "crates/app/Cargo.toml",
-        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[features]\ndefault = []\nextra = []\n",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[features]\ndefault = []\nextra = []\n",
     );
     write_file(
         ws.path(),
@@ -442,6 +445,7 @@ clippy-checks = [
 name = "solo-checks"
 version = "0.1.0"
 edition = "2024"
+publish = false
 
 [package.metadata.rust-style-guide]
 clippy-checks = [
@@ -535,6 +539,7 @@ fn stage_3_library_feature_matrix_runs_clippy_with_deny_warnings_and_skips_in_qu
 name = "matrix-lib"
 version = "0.1.0"
 edition = "2024"
+publish = false
 
 [features]
 default = ["extra"]
@@ -609,7 +614,7 @@ resolver = "2"
     write_file(
         tmp.path(),
         "crates/app/Cargo.toml",
-        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
     );
     write_file(
         tmp.path(),

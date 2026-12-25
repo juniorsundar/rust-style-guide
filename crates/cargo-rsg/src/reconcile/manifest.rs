@@ -18,14 +18,44 @@ const WORKSPACE_METADATA_KEYS: &[&str] = &[
     "generated-paths",
     "allow-default-features",
     "allow-ignored-tests",
+    "allow-dyn-trait",
     "clippy",
 ];
+
+/// Whether `cargo rsg init` should seed `exempt-crates` ratcheting entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RatchetMode {
+    Disabled,
+    Enabled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CrateLayout {
+    Workspace,
+    SingleCrate,
+}
+
+impl CrateLayout {
+    fn from_workspace(ws: &WorkspaceInfo) -> Self {
+        if ws.is_single_crate {
+            Self::SingleCrate
+        } else {
+            Self::Workspace
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TableStyle {
+    Explicit,
+    Implicit,
+}
 
 /// Plan metadata seeding edits for `cargo rsg init` (`version`, `--ratchet`, `--profile`).
 pub(crate) fn plan_init_metadata(
     ws: &WorkspaceInfo,
     profiles: &[Profile],
-    ratchet: bool,
+    ratchet: RatchetMode,
 ) -> Result<Vec<FileOp>, ReconcileError> {
     let mut ops = Vec::new();
     let root_manifest = ws.workspace_root.join("Cargo.toml");
@@ -36,14 +66,15 @@ pub(crate) fn plan_init_metadata(
         })?;
     let mut root_doc = parse_toml(&root_manifest, &original_root)?;
 
-    let meta_table = ensure_rsg_metadata_table(&mut root_doc, ws.is_single_crate);
+    let layout = CrateLayout::from_workspace(ws);
+    let meta_table = ensure_rsg_metadata_table(&mut root_doc, layout);
     meta_table["version"] = value(INSTALLED_VERSION);
 
-    if ratchet {
+    if ratchet == RatchetMode::Enabled {
         seed_ratchet_exemptions(meta_table, ws);
     }
 
-    if ws.is_single_crate && !profiles.is_empty() {
+    if layout == CrateLayout::SingleCrate && !profiles.is_empty() {
         set_profiles_array(meta_table, profiles);
     }
 
@@ -58,7 +89,8 @@ pub(crate) fn plan_init_metadata(
         });
     }
 
-    if !ws.is_single_crate && !profiles.is_empty() && !ratchet {
+    if layout == CrateLayout::Workspace && !profiles.is_empty() && ratchet == RatchetMode::Disabled
+    {
         for member in &ws.members {
             if member.is_exempt {
                 continue;
@@ -100,16 +132,17 @@ pub(crate) fn plan_manifest_reconcile(ws: &WorkspaceInfo) -> Result<Vec<FileOp>,
         })?;
     let mut root_doc = parse_toml(&root_manifest, &original_root)?;
 
-    if !ws.is_single_crate {
+    let layout = CrateLayout::from_workspace(ws);
+    if layout == CrateLayout::Workspace {
         migrate_single_crate_root_to_workspace(&mut root_doc);
     }
 
-    let meta_table = ensure_rsg_metadata_table(&mut root_doc, ws.is_single_crate);
+    let meta_table = ensure_rsg_metadata_table(&mut root_doc, layout);
     if meta_table.get("version").and_then(Item::as_str) != Some(INSTALLED_VERSION) {
         meta_table["version"] = value(INSTALLED_VERSION);
     }
 
-    reconcile_lints_table(&mut root_doc, &baseline_doc, ws.is_single_crate);
+    reconcile_lints_table(&mut root_doc, &baseline_doc, layout);
 
     if !ws.is_single_crate && root_doc.contains_key("package") {
         let root_is_exempt = ws
@@ -181,7 +214,7 @@ fn migrate_single_crate_root_to_workspace(root_doc: &mut DocumentMut) {
     }
 
     if !migrated_items.is_empty() {
-        let ws_rsg = ensure_rsg_metadata_table(root_doc, false);
+        let ws_rsg = ensure_rsg_metadata_table(root_doc, CrateLayout::Workspace);
         for (key, item) in migrated_items {
             if !ws_rsg.contains_key(&key) {
                 ws_rsg.insert(&key, item);
@@ -195,7 +228,7 @@ fn migrate_single_crate_root_to_workspace(root_doc: &mut DocumentMut) {
     }
 }
 
-fn reconcile_lints_table(doc: &mut DocumentMut, baseline_doc: &DocumentMut, is_single_crate: bool) {
+fn reconcile_lints_table(doc: &mut DocumentMut, baseline_doc: &DocumentMut, layout: CrateLayout) {
     let Some(baseline_lints) = baseline_doc
         .get("workspace")
         .and_then(Item::as_table)
@@ -205,18 +238,19 @@ fn reconcile_lints_table(doc: &mut DocumentMut, baseline_doc: &DocumentMut, is_s
         return;
     };
 
-    let target_lints = if is_single_crate {
-        ensure_table(doc.as_table_mut(), "lints", true)
-    } else {
-        let ws_table = ensure_table(doc.as_table_mut(), "workspace", false);
-        ensure_table(ws_table, "lints", true)
+    let target_lints = match layout {
+        CrateLayout::SingleCrate => ensure_table(doc.as_table_mut(), "lints", TableStyle::Implicit),
+        CrateLayout::Workspace => {
+            let ws_table = ensure_table(doc.as_table_mut(), "workspace", TableStyle::Explicit);
+            ensure_table(ws_table, "lints", TableStyle::Implicit)
+        }
     };
 
     for (tool_name, tool_item) in baseline_lints {
         let Some(base_tool_table) = tool_item.as_table() else {
             continue;
         };
-        let target_tool = ensure_table(target_lints, tool_name, false);
+        let target_tool = ensure_table(target_lints, tool_name, TableStyle::Explicit);
         for (lint_key, lint_item) in base_tool_table {
             let needs_update = match target_tool.get(lint_key) {
                 Some(existing) => !toml_items_equal(existing, lint_item),
@@ -230,7 +264,7 @@ fn reconcile_lints_table(doc: &mut DocumentMut, baseline_doc: &DocumentMut, is_s
 }
 
 fn ensure_member_workspace_lints(doc: &mut DocumentMut) {
-    let lints = ensure_table(doc.as_table_mut(), "lints", false);
+    let lints = ensure_table(doc.as_table_mut(), "lints", TableStyle::Explicit);
     // Clear any inline tool subtables left over from a single-crate-to-workspace transition.
     lints.remove("rust");
     lints.remove("rustdoc");
@@ -280,26 +314,27 @@ fn set_profiles_array(meta_table: &mut Table, profiles: &[Profile]) {
     meta_table["profiles"] = value(arr);
 }
 
-fn ensure_rsg_metadata_table(doc: &mut DocumentMut, is_single_crate: bool) -> &mut Table {
-    if is_single_crate {
-        ensure_package_rsg_table(doc)
-    } else {
-        let ws = ensure_table(doc.as_table_mut(), "workspace", false);
-        let meta = ensure_table(ws, "metadata", true);
-        ensure_table(meta, "rust-style-guide", false)
+fn ensure_rsg_metadata_table(doc: &mut DocumentMut, layout: CrateLayout) -> &mut Table {
+    match layout {
+        CrateLayout::SingleCrate => ensure_package_rsg_table(doc),
+        CrateLayout::Workspace => {
+            let ws = ensure_table(doc.as_table_mut(), "workspace", TableStyle::Explicit);
+            let meta = ensure_table(ws, "metadata", TableStyle::Implicit);
+            ensure_table(meta, "rust-style-guide", TableStyle::Explicit)
+        }
     }
 }
 
 fn ensure_package_rsg_table(doc: &mut DocumentMut) -> &mut Table {
-    let pkg = ensure_table(doc.as_table_mut(), "package", false);
-    let meta = ensure_table(pkg, "metadata", true);
-    ensure_table(meta, "rust-style-guide", false)
+    let pkg = ensure_table(doc.as_table_mut(), "package", TableStyle::Explicit);
+    let meta = ensure_table(pkg, "metadata", TableStyle::Implicit);
+    ensure_table(meta, "rust-style-guide", TableStyle::Explicit)
 }
 
-fn ensure_table<'doc>(parent: &'doc mut Table, key: &str, implicit: bool) -> &'doc mut Table {
+fn ensure_table<'doc>(parent: &'doc mut Table, key: &str, style: TableStyle) -> &'doc mut Table {
     if !parent.contains_key(key) {
         let mut table = Table::new();
-        table.set_implicit(implicit);
+        table.set_implicit(style == TableStyle::Implicit);
         parent.insert(key, Item::Table(table));
     }
     parent[key]

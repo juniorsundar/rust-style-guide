@@ -79,17 +79,29 @@ struct DiscoveredFile {
     test_members: BTreeSet<usize>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CollectionScope {
+    Active,
+    Exempt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PathKind {
+    File,
+    Directory,
+}
+
 /// Walk non-exempt member source trees, run naming/`mod.rs` checks, and return non-generated `.rs` files.
 pub(crate) fn collect_and_check_sources(
     ws: &WorkspaceInfo,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<Vec<SourceFileEntry>, CheckError> {
-    collect_sources(ws, false, diagnostics)
+    collect_sources(ws, CollectionScope::Active, diagnostics)
 }
 
 fn collect_sources(
     ws: &WorkspaceInfo,
-    exempt: bool,
+    scope: CollectionScope,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<Vec<SourceFileEntry>, CheckError> {
     let generated_prefixes: Vec<PathBuf> = ws
@@ -116,7 +128,7 @@ fn collect_sources(
     for (member_idx, member) in ws.members.iter().enumerate() {
         let other_roots = collect_other_member_roots(&member_roots, member_idx);
         let mut dir_diagnostics = Vec::new();
-        let dir_diag_target = if !exempt && !member.is_exempt {
+        let dir_diag_target = if scope == CollectionScope::Active && !member.is_exempt {
             &mut *diagnostics
         } else {
             &mut dir_diagnostics
@@ -151,7 +163,7 @@ fn collect_sources(
         }
     }
 
-    let mut files = build_source_entries(ws, &member_roots, discovered, exempt, diagnostics);
+    let mut files = build_source_entries(ws, &member_roots, discovered, scope, diagnostics);
     files.sort_by(|left, right| left.rel_path.cmp(&right.rel_path));
     Ok(files)
 }
@@ -238,7 +250,7 @@ fn build_source_entries(
     ws: &WorkspaceInfo,
     member_roots: &[(PathBuf, Option<PathBuf>)],
     discovered: BTreeMap<PathBuf, DiscoveredFile>,
-    exempt: bool,
+    scope: CollectionScope,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<SourceFileEntry> {
     let mut files = Vec::new();
@@ -257,7 +269,7 @@ fn build_source_entries(
         let rel_path = rel_to_root(&ws.workspace_root, &file.abs_path);
         let target_root = resolve_target_root_kind(ws, owner_idx, &file);
 
-        if exempt {
+        if scope == CollectionScope::Exempt {
             if owner.is_exempt {
                 files.push(SourceFileEntry {
                     abs_path: file.abs_path,
@@ -423,7 +435,13 @@ fn walk_source_dir(
                 if name.starts_with('.') {
                     continue;
                 }
-                check_name(name, &rel_path, &member.name, true, diagnostics);
+                check_name(
+                    name,
+                    &rel_path,
+                    &member.name,
+                    PathKind::Directory,
+                    diagnostics,
+                );
             }
             walk_source_dir(
                 ws,
@@ -463,7 +481,7 @@ fn check_rs_file_name(
                 ),
             });
         } else if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-            check_name(stem, rel_path, crate_name, false, diagnostics);
+            check_name(stem, rel_path, crate_name, PathKind::File, diagnostics);
         }
     }
 }
@@ -472,11 +490,14 @@ fn check_name(
     name: &str,
     rel_path: &Path,
     crate_name: &str,
-    is_dir: bool,
+    kind: PathKind,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     let lower = name.to_ascii_lowercase();
-    let kind_label = if is_dir { "directory" } else { "file" };
+    let kind_label = match kind {
+        PathKind::Directory => "directory",
+        PathKind::File => "file",
+    };
 
     if BANNED_GRAB_BAG_STEMS.contains(&lower.as_str()) {
         diagnostics.push(Diagnostic {
@@ -566,5 +587,5 @@ pub(crate) fn is_generated_path(rel_path: &Path, generated_prefixes: &[PathBuf])
 pub(crate) fn collect_exempt_sources(
     ws: &WorkspaceInfo,
 ) -> Result<Vec<SourceFileEntry>, CheckError> {
-    collect_sources(ws, true, &mut Vec::new())
+    collect_sources(ws, CollectionScope::Exempt, &mut Vec::new())
 }

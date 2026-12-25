@@ -59,7 +59,7 @@ fn write_custom_lib_and_bin_fixture(root: &Path) {
     write_file(
         root,
         "crates/custom_lib/Cargo.toml",
-        "[package]\nname = \"custom_lib\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\npath = \"lib/root.rs\"\n",
+        "[package]\nname = \"custom_lib\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[lib]\npath = \"lib/root.rs\"\n",
     );
     write_file(
         root,
@@ -81,7 +81,7 @@ fn write_custom_lib_and_bin_fixture(root: &Path) {
     write_file(
         root,
         "crates/custom_bin/Cargo.toml",
-        "[package]\nname = \"custom_bin\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[[bin]]\nname = \"custom_bin\"\npath = \"app/entry.rs\"\n",
+        "[package]\nname = \"custom_bin\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[[bin]]\nname = \"custom_bin\"\npath = \"app/entry.rs\"\n",
     );
     write_file(
         root,
@@ -146,7 +146,7 @@ fn write_path_attr_fixture(root: &Path) {
     write_file(
         root,
         "crates/prod_path/Cargo.toml",
-        "[package]\nname = \"prod_path\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[package]\nname = \"prod_path\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
     );
     write_file(
         root,
@@ -173,7 +173,7 @@ fn write_path_attr_fixture(root: &Path) {
     write_file(
         root,
         "crates/test_path/Cargo.toml",
-        "[package]\nname = \"test_path\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[package]\nname = \"test_path\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
     );
     write_file(
         root,
@@ -256,6 +256,7 @@ fn custom_test_bench_and_example_roots_are_treated_as_test_code() {
 name = "custom_targets"
 version = "0.1.0"
 edition = "2024"
+publish = false
 
 [[test]]
 name = "custom_suite"
@@ -340,6 +341,7 @@ resolver = "3"
 name = "root_pkg"
 version = "0.1.0"
 edition = "2024"
+publish = false
 
 [lib]
 path = "lib.rs"
@@ -374,7 +376,7 @@ path = "lib.rs"
     write_file(
         tmp.path(),
         "crates/nested/Cargo.toml",
-        "[package]\nname = \"nested\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[package]\nname = \"nested\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
     );
     write_file(
         tmp.path(),
@@ -437,6 +439,7 @@ fn write_generated_and_exempt_fixture(root: &Path) {
 name = "active"
 version = "0.1.0"
 edition = "2024"
+publish = false
 
 [lib]
 path = "lib/root.rs"
@@ -476,7 +479,7 @@ path = "custom_tests/suite.rs"
     write_file(
         root,
         "crates/legacy/Cargo.toml",
-        "[package]\nname = \"legacy\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\npath = \"lib/root.rs\"\n",
+        "[package]\nname = \"legacy\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[lib]\npath = \"lib/root.rs\"\n",
     );
     write_file(
         root,
@@ -575,7 +578,7 @@ fn write_prod_in_test_dirs_fixture(root: &Path) {
     write_file(
         root,
         "crates/lib_loads_tests/Cargo.toml",
-        "[package]\nname = \"lib_loads_tests\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[package]\nname = \"lib_loads_tests\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
     );
     write_file(
         root,
@@ -592,7 +595,7 @@ fn write_prod_in_test_dirs_fixture(root: &Path) {
     write_file(
         root,
         "crates/bin_in_examples/Cargo.toml",
-        "[package]\nname = \"bin_in_examples\"\nversion = \"0.1.0\"\nedition = \"2024\"\nautoexamples = false\n\n[[bin]]\nname = \"tool\"\npath = \"examples/tool.rs\"\n",
+        "[package]\nname = \"bin_in_examples\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\nautoexamples = false\n\n[[bin]]\nname = \"tool\"\npath = \"examples/tool.rs\"\n",
     );
     write_file(
         root,
@@ -609,7 +612,7 @@ fn write_prod_in_test_dirs_fixture(root: &Path) {
     write_file(
         root,
         "crates/reused_in_tests/Cargo.toml",
-        "[package]\nname = \"reused_in_tests\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[package]\nname = \"reused_in_tests\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
     );
     write_file(
         root,
@@ -691,7 +694,7 @@ fn ordinary_integration_test_tree_remains_test_code() {
     write_file(
         tmp.path(),
         "Cargo.toml",
-        "[package]\nname = \"std_integration_tests\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[package]\nname = \"std_integration_tests\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
     );
     write_file(
         tmp.path(),
@@ -736,7 +739,7 @@ fn ordinary_integration_test_tree_remains_test_code() {
 #[test]
 fn custom_lib_root_counts_production_files_outside_src_for_logic_free_parent() {
     let tmp = TempDir::new().expect("tempdir");
-    let manifest = "[package]\nname = \"custom_root_logic\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\npath = \"lib/root.rs\"\n";
+    let manifest = "[package]\nname = \"custom_root_logic\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[lib]\npath = \"lib/root.rs\"\n";
     write_file(tmp.path(), "Cargo.toml", manifest);
     write_file(
         tmp.path(),
@@ -771,7 +774,7 @@ fn raw_path_attribute_and_production_use_of_a_test_root_do_not_escape() {
     write_file(
         tmp.path(),
         "Cargo.toml",
-        "[package]\nname = \"shared_root\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[package]\nname = \"shared_root\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
     );
     write_file(
         tmp.path(),

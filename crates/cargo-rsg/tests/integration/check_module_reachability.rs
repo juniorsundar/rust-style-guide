@@ -68,7 +68,7 @@ fn write_cfg_attr_path_fixture(root: &Path) {
     write_file(
         root,
         "crates/prod_cfg_path/Cargo.toml",
-        "[package]\nname = \"prod_cfg_path\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[package]\nname = \"prod_cfg_path\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
     );
     write_file(
         root,
@@ -90,7 +90,7 @@ fn write_cfg_attr_path_fixture(root: &Path) {
     write_file(
         root,
         "crates/test_cfg_path/Cargo.toml",
-        "[package]\nname = \"test_cfg_path\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[package]\nname = \"test_cfg_path\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
     );
     write_file(
         root,
@@ -173,6 +173,7 @@ resolver = "3"
 name = "root_pkg"
 version = "0.1.0"
 edition = "2024"
+publish = false
 "#,
     );
     write_file(&ws, "src/lib.rs", "pub fn root_ok() -> u32 {\n    1\n}\n");
@@ -181,7 +182,7 @@ edition = "2024"
     write_file(
         &ws,
         "tests/nested/Cargo.toml",
-        "[package]\nname = \"nested_member\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[package]\nname = \"nested_member\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
     );
     write_file(&ws, "tests/nested/src/lib.rs", "pub mod utils;\n");
     write_file(
@@ -201,7 +202,7 @@ edition = "2024"
     write_file(
         &ws,
         "crates/alpha/Cargo.toml",
-        "[package]\nname = \"alpha\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[package]\nname = \"alpha\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
     );
     write_file(
         &ws,
@@ -218,7 +219,7 @@ edition = "2024"
     write_file(
         &ws,
         "crates/beta/Cargo.toml",
-        "[package]\nname = \"beta\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[package]\nname = \"beta\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
     );
     write_file(
         &ws,
@@ -319,7 +320,7 @@ fn symlink_path_resolution_matches_rustc_and_preserves_workspace_relative_paths(
     write_file(
         &real_ws,
         "Cargo.toml",
-        "[package]\nname = \"symlink_demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[package]\nname = \"symlink_demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
     );
     write_file(
         &real_ws,
@@ -364,7 +365,7 @@ fn generated_file_children_are_scanned_while_generated_file_stays_unreported() {
     write_file(
         tmp.path(),
         "Cargo.toml",
-        "[package]\nname = \"gen_parent\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\npath = \"lib/root.rs\"\n",
+        "[package]\nname = \"gen_parent\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[lib]\npath = \"lib/root.rs\"\n",
     );
     write_file(tmp.path(), "lib/root.rs", "pub mod generated;\n");
     write_file(
@@ -422,7 +423,7 @@ fn logic_free_parent_rejects_inline_mod_containing_production_external_child_mod
     write_file(
         tmp.path(),
         "Cargo.toml",
-        "[package]\nname = \"inline_parent\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[package]\nname = \"inline_parent\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
     );
     write_file(
         tmp.path(),
@@ -478,7 +479,9 @@ fn write_member(root: &Path, dir: &str, name: &str, lib_rs: &str) {
     write_file(
         root,
         &format!("{dir}/Cargo.toml"),
-        &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"),
+        &format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n"
+        ),
     );
     write_file(root, &format!("{dir}/src/lib.rs"), lib_rs);
 }
@@ -489,7 +492,7 @@ fn shared_file_compiled_by_another_member_does_not_make_its_owner_multi_file() {
     write_file(
         tmp.path(),
         "Cargo.toml",
-        "[workspace]\nmembers = [\".\", \"crates/alpha\"]\nresolver = \"3\"\n\n[package]\nname = \"root_pkg\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[workspace]\nmembers = [\".\", \"crates/alpha\"]\nresolver = \"3\"\n\n[package]\nname = \"root_pkg\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
     );
     write_file(
         tmp.path(),

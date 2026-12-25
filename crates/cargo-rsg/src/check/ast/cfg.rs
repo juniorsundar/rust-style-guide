@@ -11,6 +11,47 @@ const MAX_CFG_DEPTH: usize = 64;
 /// Maximum backtracking states explored when checking whether a feature-only `cfg` predicate can be falsified.
 const MAX_CFG_SOLVER_STEPS: usize = 65_536;
 
+/// Whether an enclosing `cfg` / `cfg_attr` predicate already requires `cfg(test)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TestGating {
+    /// Compiled in non-test builds as well.
+    Production,
+    /// Only compiled when `cfg(test)` is active.
+    TestOnly,
+}
+
+impl TestGating {
+    pub(crate) fn is_test_only(self) -> bool {
+        match self {
+            Self::Production => false,
+            Self::TestOnly => true,
+        }
+    }
+
+    fn combine(self, predicate_requires_test: bool) -> Self {
+        if self.is_test_only() || predicate_requires_test {
+            Self::TestOnly
+        } else {
+            Self::Production
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CombineOp {
+    All,
+    Any,
+}
+
+impl CombineOp {
+    fn deciding_value(self) -> bool {
+        match self {
+            Self::All => false,
+            Self::Any => true,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) enum CfgPredicate {
     Test,
@@ -24,30 +65,28 @@ pub(super) enum CfgPredicate {
 /// Walk nested `cfg_attr(<predicate>, ...)` token lists, invoking `visitor` for each inner attribute.
 pub(crate) fn visit_cfg_attr_items(
     tokens: &TokenStream,
-    cfg_test_gated: bool,
-    visitor: &mut impl FnMut(TokenStream, bool),
+    gating: TestGating,
+    visitor: &mut impl FnMut(TokenStream, TestGating),
 ) {
-    visit_cfg_attr_items_with_predicates(
-        tokens,
-        cfg_test_gated,
-        &mut |attr_tokens, test_gated, _| visitor(attr_tokens, test_gated),
-    );
+    visit_cfg_attr_items_with_predicates(tokens, gating, &mut |attr_tokens, test_gating, _| {
+        visitor(attr_tokens, test_gating);
+    });
 }
 
 pub(super) fn visit_cfg_attr_items_with_predicates(
     tokens: &TokenStream,
-    cfg_test_gated: bool,
-    visitor: &mut impl FnMut(TokenStream, bool, &[CfgPredicate]),
+    gating: TestGating,
+    visitor: &mut impl FnMut(TokenStream, TestGating, &[CfgPredicate]),
 ) {
-    let mut stack = vec![(tokens.clone(), cfg_test_gated, Vec::new())];
+    let mut stack = vec![(tokens.clone(), gating, Vec::new())];
 
-    while let Some((current_tokens, current_test_gated, mut predicates)) = stack.pop() {
+    while let Some((current_tokens, current_gating, mut predicates)) = stack.pop() {
         let mut parts = split_at_commas(current_tokens).into_iter();
         let Some(predicate_tokens) = parts.next() else {
             continue;
         };
         let predicate = parse_cfg_predicate(predicate_tokens, 0);
-        let test_gated = current_test_gated || cfg_value_without_test(&predicate) == Some(false);
+        let test_gating = current_gating.combine(cfg_value_without_test(&predicate) == Some(false));
         predicates.push(predicate);
 
         let mut nested = Vec::new();
@@ -57,9 +96,9 @@ pub(super) fn visit_cfg_attr_items_with_predicates(
                 (iter.next(), iter.next(), iter.next())
                 && ident_is(&name, "cfg_attr")
             {
-                nested.push((args.stream(), test_gated, predicates.clone()));
+                nested.push((args.stream(), test_gating, predicates.clone()));
             } else {
-                visitor(attr_tokens, test_gated, predicates.as_slice());
+                visitor(attr_tokens, test_gating, predicates.as_slice());
             }
         }
 
@@ -134,13 +173,14 @@ fn cfg_value_without_test(predicate: &CfgPredicate) -> Option<bool> {
         CfgPredicate::Test => Some(false),
         CfgPredicate::Feature(_) | CfgPredicate::Other => None,
         CfgPredicate::Not(inner) => cfg_value_without_test(inner).map(|value| !value),
-        CfgPredicate::All(items) => combine_cfg_values(items, false),
-        CfgPredicate::Any(items) => combine_cfg_values(items, true),
+        CfgPredicate::All(items) => combine_cfg_values(items, CombineOp::All),
+        CfgPredicate::Any(items) => combine_cfg_values(items, CombineOp::Any),
     }
 }
 
-/// Combine `all(...)` (`deciding` = false) or `any(...)` (`deciding` = true) arguments.
-fn combine_cfg_values(items: &[CfgPredicate], deciding: bool) -> Option<bool> {
+/// Combine `all(...)` or `any(...)` arguments.
+fn combine_cfg_values(items: &[CfgPredicate], op: CombineOp) -> Option<bool> {
+    let deciding = op.deciding_value();
     let values: Vec<Option<bool>> = items.iter().map(cfg_value_without_test).collect();
     if values.contains(&Some(deciding)) {
         Some(deciding)
@@ -389,6 +429,6 @@ pub(super) fn item_attrs(item: &Item) -> Option<&[Attribute]> {
         Item::Type(node) => Some(&node.attrs),
         Item::Union(node) => Some(&node.attrs),
         Item::Use(node) => Some(&node.attrs),
-        _ => None,
+        Item::Verbatim(_) | _ => None,
     }
 }

@@ -33,7 +33,19 @@ pub(super) fn check_logic_free_parent(
             Item::Mod(item_mod) => item_mod.content.is_none(),
             Item::Use(_) | Item::ExternCrate(_) => true,
             Item::Macro(item_macro) => is_out_dir_include_macro(item_macro),
-            _ => false,
+            Item::Const(_)
+            | Item::Enum(_)
+            | Item::Fn(_)
+            | Item::ForeignMod(_)
+            | Item::Impl(_)
+            | Item::Static(_)
+            | Item::Struct(_)
+            | Item::Trait(_)
+            | Item::TraitAlias(_)
+            | Item::Type(_)
+            | Item::Union(_)
+            | Item::Verbatim(_)
+            | _ => false,
         };
         if !allowed {
             diagnostics.push(Diagnostic {
@@ -120,7 +132,7 @@ impl<'ast> Visit<'ast> for CfgTestSpanCollector {
             ImplItem::Fn(node) => Some(node.attrs.as_slice()),
             ImplItem::Type(node) => Some(node.attrs.as_slice()),
             ImplItem::Macro(node) => Some(node.attrs.as_slice()),
-            _ => None,
+            ImplItem::Verbatim(_) | _ => None,
         };
         if attrs.is_some_and(attrs_have_cfg_test) {
             let span = item.span();
@@ -136,7 +148,7 @@ impl<'ast> Visit<'ast> for CfgTestSpanCollector {
             TraitItem::Fn(node) => Some(node.attrs.as_slice()),
             TraitItem::Type(node) => Some(node.attrs.as_slice()),
             TraitItem::Macro(node) => Some(node.attrs.as_slice()),
-            _ => None,
+            TraitItem::Verbatim(_) | _ => None,
         };
         if attrs.is_some_and(attrs_have_cfg_test) {
             let span = item.span();

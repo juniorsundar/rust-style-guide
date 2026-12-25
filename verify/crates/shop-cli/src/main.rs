@@ -2,9 +2,9 @@
 
 use std::process::ExitCode;
 
-use shop_worker::runner::run_single_job;
+use shop_worker::runner::{WorkerError, run_single_job};
 
-fn run() -> Result<(), String> {
+fn run() -> Result<(), WorkerError> {
     let report = run_single_job(200, 10)?;
     if report.summary.total_cents != 180 {
         eprintln!("unexpected total: {}", report.summary.total_cents);

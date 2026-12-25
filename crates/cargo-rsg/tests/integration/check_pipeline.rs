@@ -42,6 +42,7 @@ fn init_library_fixture(root: &Path, with_deny: bool) {
 name = "demo-lib"
 version = "0.1.0"
 edition = "2024"
+publish = true
 
 [features]
 default = ["extra"]

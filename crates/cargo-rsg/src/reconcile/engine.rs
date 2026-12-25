@@ -143,7 +143,12 @@ pub fn run_init(
     let profiles = parse_profiles(&options.profiles)?;
     let initial_ws = discover_workspace(manifest_or_dir)?;
 
-    let seed_ops = manifest::plan_init_metadata(&initial_ws, &profiles, options.ratchet)?;
+    let ratchet_mode = if options.ratchet {
+        manifest::RatchetMode::Enabled
+    } else {
+        manifest::RatchetMode::Disabled
+    };
+    let seed_ops = manifest::plan_init_metadata(&initial_ws, &profiles, ratchet_mode)?;
     apply_ops(&seed_ops)?;
 
     let refreshed_ws = discover_workspace(&initial_ws.workspace_root)?;

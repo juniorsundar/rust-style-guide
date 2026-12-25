@@ -23,16 +23,27 @@ pub(crate) fn plan_config_reconcile(ws: &WorkspaceInfo) -> Result<Vec<FileOp>, R
     Ok(ops)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AsyncClippyMethods {
+    Excluded,
+    Included,
+}
+
 fn plan_clippy_configs(ws: &WorkspaceInfo) -> Result<Vec<FileOp>, ReconcileError> {
     let mut ops = Vec::new();
 
     // Root clippy.toml: include async profile methods directly when single-crate + async.
-    let single_crate_async = ws.is_single_crate
+    let root_async = if ws.is_single_crate
         && ws
             .members
             .first()
-            .is_some_and(|member| !member.is_exempt && member.profiles.contains(&Profile::Async));
-    let root_clippy_content = render_clippy_toml(ws, single_crate_async)?;
+            .is_some_and(|member| !member.is_exempt && member.profiles.contains(&Profile::Async))
+    {
+        AsyncClippyMethods::Included
+    } else {
+        AsyncClippyMethods::Excluded
+    };
+    let root_clippy_content = render_clippy_toml(ws, root_async)?;
     let root_clippy_path = ws.workspace_root.join("clippy.toml");
     if let Some(op) = plan_text_file(
         ws,
@@ -52,7 +63,7 @@ fn plan_clippy_configs(ws: &WorkspaceInfo) -> Result<Vec<FileOp>, ReconcileError
         let needs_async_clippy = !member.is_exempt && member.profiles.contains(&Profile::Async);
 
         if needs_async_clippy {
-            let content = render_clippy_toml(ws, true)?;
+            let content = render_clippy_toml(ws, AsyncClippyMethods::Included)?;
             if let Some(op) = plan_text_file(
                 ws,
                 local_path,
@@ -82,7 +93,10 @@ fn plan_clippy_configs(ws: &WorkspaceInfo) -> Result<Vec<FileOp>, ReconcileError
     Ok(ops)
 }
 
-fn render_clippy_toml(ws: &WorkspaceInfo, include_async: bool) -> Result<String, ReconcileError> {
+fn render_clippy_toml(
+    ws: &WorkspaceInfo,
+    async_methods: AsyncClippyMethods,
+) -> Result<String, ReconcileError> {
     let base = clippy_baseline()?;
 
     let mut disallowed_names = base.disallowed_names;
@@ -95,7 +109,7 @@ fn render_clippy_toml(ws: &WorkspaceInfo, include_async: bool) -> Result<String,
     let mut disallowed_methods: Vec<DisallowedMethod> = Vec::new();
     let mut seen_paths: HashSet<String> = HashSet::new();
 
-    if include_async {
+    if async_methods == AsyncClippyMethods::Included {
         let async_base = profile_baseline(Profile::Async)?;
         for method in async_base.disallowed_methods {
             if seen_paths.insert(method.path.clone()) {
