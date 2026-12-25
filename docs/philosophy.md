@@ -53,6 +53,10 @@ Model invariants in types first, return `Result` for all fallible or external pa
 
 Prefer hard structural bans (no unbounded channels, no untimed I/O or retries, no recursion over untrusted input) over "do only up to N" ceilings that invite arbitrary constants or contorted code written just to pass a threshold. Numeric runtime limits must be domain-derived, and unavoidable size heuristics act as refactoring signals.
 
+### Cheap to write, costly to keep
+
+Coding agents make writing and rewriting code cheap. Reading, maintaining, and enforcing it are not. Prefer a strict rule that a tool can check over a looser one that needs judgment, even when following it takes more code. Where a rule would need a special case to avoid a rare false alarm, make the rule stricter. The checks are code too, so remove one that costs more to maintain than it protects.
+
 ### Allocation, recursion, and integer widths
 
 Idiomatic heap allocation (with a borrow-and-preallocate bias) and bounded recursion over trusted fixed-shape data remain allowed in the Universal Core. Zero-post-init allocation, total recursion bans, and `usize` bans belong in opt-in Domain Profiles.

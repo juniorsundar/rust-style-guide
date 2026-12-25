@@ -76,7 +76,7 @@ Rustdoc is verified with `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-
 
 An unhandled `Result` is a `rustc` `unused_must_use` warning, which fails `cargo rsg check`. `clippy::unused_result_ok` rejects a bare `expr.ok();`. A discarded lock guard is denied by `rustc`'s `let_underscore_lock`, and `clippy::let_underscore_future` flags a discarded future.
 
-No lint objects to `let _ = expr;`. In production code, `cargo-rsg` [requires a comment](#discards-and-test-branches) saying why, and rejects `.ok()` in a discarded value. Neither catches `let _ignored = expr;` when `expr` is a function call, so catch that in review.
+No lint objects to discarding any other value with `let _ = expr;`. In production code, `cargo-rsg` [requires a comment](#discards-and-test-branches) saying why, and rejects `.ok()` in a discarded value. Neither catches `let _ignored = expr;` when `expr` is a function call, so catch that in review.
 
 ### Imports, manifests, code shape, concurrency, `unsafe`, and suppression hygiene
 
