@@ -26,7 +26,7 @@ cargo rsg contract
 
 A crate with a library target must set `publish = false` or `publish = true` under `[package]`. `init` does not add it, so set it before the first `check`.
 
-Use `--profile library` or `--profile async` during `cargo rsg init` to opt crates into Domain Profiles, or `--ratchet` to adopt the guide incrementally in an existing workspace. After upgrading `cargo-rsg` or editing profile metadata in `Cargo.toml`, run `cargo rsg sync` to reconcile managed config files. If you are coming from v0.1.0, `sync` adds the new lints, but there are [further steps](docs/adoption.md#6-upgrading-to-v020).
+Use `--profile library` or `--profile async` during `cargo rsg init` to opt crates into Domain Profiles, or `--ratchet` to adopt the guide incrementally in an existing workspace. After upgrading `cargo-rsg` or editing profile metadata in `Cargo.toml`, run `cargo rsg sync` to reconcile managed config files.
 
 ## Target toolchain
 
@@ -49,7 +49,7 @@ Judgment Rules use two levels.
 | [Philosophy](docs/philosophy.md) | The Four Cs, twelve principles, admission filter, and design stances |
 | [Deterministic guardrails](docs/guardrails.md) | Every compiler, Clippy, rustdoc, rustfmt, and `cargo-rsg` check, and the four-part anti-evasion policy |
 | [Domain profiles](docs/profiles.md) | Profile stacking, the `library` and `async` profiles, and reserved profile slots |
-| [Adoption](docs/adoption.md) | Installation, subcommands, configuration keys, per-file ownership, `exempt-crates` ratcheting, upgrading, and CI integration |
+| [Adoption](docs/adoption.md) | Installation, subcommands, configuration keys, per-file ownership, `exempt-crates` ratcheting, and CI integration |
 
 ### Universal Core Judgment Rules
 

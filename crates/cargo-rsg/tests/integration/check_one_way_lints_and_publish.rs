@@ -1,4 +1,4 @@
-//! Offline integration tests for `v0.2.0` one-sanctioned-way Clippy lints and `manifest.explicit-publish`.
+//! Offline integration tests for the enum-matching and `Arc::clone` lints and `manifest.explicit-publish`.
 
 use std::path::Path;
 use std::process::Command;

@@ -24,7 +24,7 @@ profiles = ["library", "async"]
 `cargo rsg sync` reconciles standard crate-local files, so plain `cargo clippy` and IDE (`rust-analyzer`) sessions report the same profile lints as CI. Run it after you change `profiles`.
 
 - Crate-root `#![deny(...)]` blocks are managed between `// rsg:profile-begin` and `// rsg:profile-end` delimiters.
-- Merged crate-local `clippy.toml` files are generated only when an active profile adds `clippy.toml` bans (currently `async`). In a single-crate repository those bans go into the root `clippy.toml`. Because Clippy replaces the workspace root `clippy.toml` whenever a crate-local `clippy.toml` exists, `cargo-rsg` always generates a merged superset containing the Universal Core, project-local metadata bans, and active profile bans.
+- Merged crate-local `clippy.toml` files are generated only when an active profile adds `clippy.toml` bans (`async`). In a single-crate repository those bans go into the root `clippy.toml`. Because Clippy replaces the workspace root `clippy.toml` whenever a crate-local `clippy.toml` exists, `cargo-rsg` always generates a merged superset containing the Universal Core, project-local metadata bans, and active profile bans.
 
 ## Active profiles
 
@@ -118,12 +118,12 @@ mod tests {
 - **MUST** use bounded channels with explicit backpressure and attach explicit, domain-derived timeouts to all network and external I/O boundaries.
 - **MUST** offload synchronous I/O, compression, and heavy CPU work onto a dedicated blocking pool to keep async worker threads responsive. Where a blocking-pool helper calls `std::fs` or `std::net`, scope a narrow `#[expect(clippy::disallowed_methods, reason = "...")]` to that call site.
 
-## Reserved future profiles
+## Reserved profiles
 
-Two profile slots are reserved in the design and cannot be selected in `Cargo.toml` today.
+Two profile names are reserved and cannot be selected in `Cargo.toml`.
 
-- `no-std` is planned for embedded, kernel, and allocation-restricted targets where `std` is unavailable.
-- `high-assurance` is planned for safety- or finance-critical systems requiring zero-post-init heap allocation, total recursion bans, `usize` bans, per-function assertion-density quotas, or `clippy::indexing_slicing`.
+- `no-std` is for embedded, kernel, and allocation-restricted targets where `std` is unavailable.
+- `high-assurance` is for safety- or finance-critical systems requiring zero-post-init heap allocation, total recursion bans, `usize` bans, per-function assertion-density quotas, or `clippy::indexing_slicing`.
 
 ### Profile admission bar
 

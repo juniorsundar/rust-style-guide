@@ -1,4 +1,4 @@
-//! Offline integration tests for `v0.2.0` one-sanctioned-way AST guardrails:
+//! Offline integration tests for the AST restrictions on types and parameters:
 //! `ast.no-dyn-trait`, `ast.no-string-error`, `ast.no-bool-param`, and `ast.no-impl-into-path`.
 
 use std::path::Path;

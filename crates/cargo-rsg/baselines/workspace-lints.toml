@@ -1,4 +1,4 @@
-# Canonical Universal Core workspace lints for rust-style-guide (rustc 1.100.1 / clippy 0.1.100).
+# Canonical Universal Core workspace lints for rust-style-guide.
 
 [workspace.lints.rust]
 unsafe_code = "deny"

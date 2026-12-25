@@ -17,10 +17,10 @@ Download the archive matching your platform and target version `vX.Y.Z` from Git
 
 ### Source fallback
 
-On macOS, other platforms, or when building from source, install the tagged release directly with Cargo.
+On macOS, other platforms, or when building from source, install a tagged release directly with Cargo. Replace `vX.Y.Z` with the release you want.
 
 ```bash
-cargo install --git https://github.com/juniorsundar/rust-style-guide --tag v0.2.0 --locked cargo-rsg
+cargo install --git https://github.com/juniorsundar/rust-style-guide --tag vX.Y.Z --locked cargo-rsg
 ```
 
 ## 2. Subcommands
@@ -42,7 +42,7 @@ cargo rsg init [--profile <library|async>]... [--ratchet] [--with-deny]
 
 ### `cargo rsg sync`
 
-Idempotently upgrade and reconcile managed files after installing a new `cargo-rsg` release or editing `[package.metadata.rust-style-guide] profiles`.
+Idempotently upgrade and reconcile managed files after installing a new `cargo-rsg` release or editing `[package.metadata.rust-style-guide] profiles`. The [release notes](https://github.com/juniorsundar/rust-style-guide/releases) list any manual steps for a version.
 
 ```text
 cargo rsg sync [--dry-run] [--allow-dirty]
@@ -119,7 +119,7 @@ Configure `cargo-rsg` in `Cargo.toml` metadata. It has no config file of its own
 
 ```toml
 [workspace.metadata.rust-style-guide]
-version = "0.2.0"
+version = "X.Y.Z"
 generated-paths = ["crates/api/src/proto.rs"]
 allow-default-features = ["clap"]
 allow-ignored-tests = ["charges_a_real_card"]
@@ -197,7 +197,7 @@ Large existing workspaces adopt `rust-style-guide` one crate at a time by listin
 
 ```toml
 [workspace.metadata.rust-style-guide]
-version = "0.2.0"
+version = "X.Y.Z"
 exempt-crates = [
   { name = "legacy-parser", reason = "Migrating unwrap() calls in #142" },
 ]
@@ -215,29 +215,7 @@ An exempt crate is treated as follows.
 
 `sync` and `init` leave an existing `[lints] workspace = true` on an exempt crate. The workspace's `rustc` `deny` lints then still apply when it compiles, so `check` prints an advisory note. You can remove the line until you migrate the crate, and `sync` restores it.
 
-## 6. Upgrading to v0.2.0
-
-v0.2.0 adds rules that reject code v0.1.0 accepted. Commit your work first, then follow these steps.
-
-1. Install the new `cargo-rsg` and run `cargo rsg sync`. It updates the version pin and workflow tags and adds the `wildcard_enum_match_arm` and `clone_on_ref_ptr` lints.
-2. Delete the `let_underscore_must_use = "deny"` line from `[workspace.lints.clippy]` (or `[lints.clippy]`). The lint left the Universal Core, and `sync` does not remove it.
-3. Set `publish = false` or `publish = true` on every crate with a library target.
-4. Add the `async` profile to crates whose production code is async, then run `cargo rsg sync` again.
-5. Run `cargo rsg check` and fix what it reports.
-
-Expect new findings from these changes.
-
-- The [type and parameter restrictions](guardrails.md#restricted-types-and-parameters) for `dyn`, `Result<_, String>`, `bool` parameters, and `impl Into<PathBuf>`.
-- Files outside `src/`, `tests/`, `benches/`, and `examples/` are now checked, and code that a library or binary compiles counts as production code in any directory.
-- Suppressions and `ignore` inside `cfg_attr` or written as raw identifiers are now seen.
-- Every production [discard](guardrails.md#discards-and-test-branches) needs a `//` comment saying why, and discarding through `.ok()` is rejected.
-- Production code may not behave differently under test.
-- The `library` feature matrix runs Clippy where it used to run `cargo check`.
-- `--ci` now runs crate-local `deny.toml` files.
-
-A large workspace can list crates in `exempt-crates` and migrate them one at a time.
-
-## 7. CI integration
+## 6. CI integration
 
 ### GitHub Actions reusable workflow
 
@@ -253,7 +231,7 @@ on:
 
 jobs:
   rsg:
-    uses: juniorsundar/rust-style-guide/.github/workflows/check.yml@v0.2.0
+    uses: juniorsundar/rust-style-guide/.github/workflows/check.yml@vX.Y.Z
     with:
       # Optional inputs (shown with defaults):
       # working-directory: "."
@@ -268,11 +246,11 @@ The reusable workflow resolves the matching release binary with `SHA256SUMS.txt`
 
 ### Non-GitHub CI
 
-On GitLab CI, Buildkite, CircleCI, or self-hosted Linux runners, install the pinned `cargo-rsg` release binary. This example is for `x86_64`.
+On GitLab CI, Buildkite, CircleCI, or self-hosted Linux runners, install the pinned `cargo-rsg` release binary. This example is for `x86_64`. Set `tag` to your pinned version.
 
 ```bash
 set -euo pipefail
-tag="v0.2.0"
+tag="vX.Y.Z"
 archive="cargo-rsg-${tag}-x86_64-unknown-linux-musl.tar.gz"
 url="https://github.com/juniorsundar/rust-style-guide/releases/download/${tag}"
 

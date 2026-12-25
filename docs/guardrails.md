@@ -298,7 +298,7 @@ Generated source files are exempt from style and suppression checks only when in
 ### Universal Core exclusions
 
 - `clippy::panic_in_result_fn` and `clippy::expect_used` are excluded because `panic_in_result_fn` flags `assert!` inside `Result`-returning functions, conflicting with our [Philosophy](philosophy.md) permitting targeted internal-invariant assertions (`assert!`, `debug_assert!`, `.expect("invariant")`). `clippy::unwrap_in_result` already flags `Result::unwrap`/`expect` inside `Result`-returning functions.
-- `clippy::indexing_slicing` is excluded from the Universal Core to avoid noisy false positives on idiomatic slice indexing. It is reserved for future high-assurance profiles.
+- `clippy::indexing_slicing` is excluded from the Universal Core to avoid noisy false positives on idiomatic slice indexing. It is left to the reserved [`high-assurance`](profiles.md#reserved-profiles) profile.
 - A Core-level `std::sync::mpsc::channel` ban is excluded because `disallowed-methods` fires inside `#[cfg(test)]` and mechanical `sync_channel(N)` replacement risks deadlocks in synchronous graphs. It is enforced in the `async` Domain Profile where it is both unbounded and executor-blocking.
 - Hard file-LOC caps, diff blast-radius hard fails, and per-crate suppression budgets are excluded because a numeric ceiling can be met without fixing the design.
 - `clippy::let_underscore_must_use` is excluded because Clippy's own help for `unused_result_ok` recommends `let _ =`, which that lint would reject. `cargo-rsg` [requires a comment on the discard](#discards-and-test-branches) instead.

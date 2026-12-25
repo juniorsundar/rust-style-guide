@@ -17,7 +17,7 @@ Resolve trade-offs in strict priority order.
 
 ## Universal Core rules
 
-1. Default to one crate. Add a crate only for proc macros, two or more in-tree consumers today, an independent publish cycle, or a measured `cargo build --timings` bottleneck. Keep workspace dependency depth at 2 hops by default and 3 at most. See [Crates and workspaces](docs/rules/crates-and-workspaces.md).
+1. Default to one crate. Add a crate only for proc macros, two or more existing in-tree consumers, an independent publish cycle, or a measured `cargo build --timings` bottleneck. Keep workspace dependency depth at 2 hops by default and 3 at most. See [Crates and workspaces](docs/rules/crates-and-workspaces.md).
 2. Inherit workspace lints with `[lints] workspace = true`, set `publish = false` or `publish = true` on every crate with a library target, set `default-features = false` on runtime dependencies whose `default` feature is not empty, and keep Cargo features additive and positively named. See [Crates and workspaces](docs/rules/crates-and-workspaces.md).
 3. Group modules by product domain, use `foo.rs` plus `foo/bar.rs` with no `mod.rs`, and keep `lib.rs` and parent modules free of business logic. Extend existing domain modules before adding new files. See [Modules and layout](docs/rules/modules-and-layout.md).
 4. Do not create grab-bag or ticket-numbered files, modules, or types (`utils`, `common`, `misc`, `helpers`, `shared`, `data`, `info`, `obj`, `item`, `val`, `temp`, `foo`, `fix_1423.rs`). Place generated code in its own module and `#[cfg]` gates at module boundaries. See [Modules and layout](docs/rules/modules-and-layout.md) and [Naming and types](docs/rules/naming-and-types.md).

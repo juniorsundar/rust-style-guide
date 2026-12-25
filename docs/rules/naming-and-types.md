@@ -76,7 +76,7 @@ pub fn with_timeout(mut self, timeout: Duration) -> Self {
 
 ## Trait and API design
 
-Start with concrete structs and enums. You **SHOULD** introduce a trait only when at least two concrete implementations exist today or when external callers must extend behavior. Speculative single-implementation traits add boilerplate and hide call graphs.
+Start with concrete structs and enums. You **SHOULD** introduce a trait only when at least two concrete implementations already exist or when external callers must extend behavior. Speculative single-implementation traits add boilerplate and hide call graphs.
 
 Choose the dispatch mechanism by who can add implementations.
 

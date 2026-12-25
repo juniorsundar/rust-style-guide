@@ -1,4 +1,4 @@
-# Canonical Universal Core Clippy overrides (clippy 0.1.100 / Rust 1.100.1).
+# Canonical Universal Core Clippy overrides.
 
 too-many-lines-threshold = 80
 max-fn-params-bools = 2

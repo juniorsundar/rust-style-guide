@@ -83,7 +83,7 @@ fn core_panics_silent_errors_and_slicing_rejected() {
         assert_clippy_rejects(&[], "", body, expected);
     }
 
-    // Intentional `let _ =` on a `Result` is allowed now that `let_underscore_must_use` is removed.
+    // Clippy accepts `let _ =` on a `Result`. `ast.undocumented-discard` asks for a comment.
     let allowed = setup_crate(&[], "", "pub fn f() { let _ = Result::<(), ()>::Ok(()); }");
     let output = Command::new("cargo")
         .args(["clippy", "--all-targets", "--", "-D", "warnings"])
