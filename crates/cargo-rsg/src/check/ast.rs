@@ -190,10 +190,13 @@ fn check_logic_free_parent(
 }
 
 fn has_external_child_mod(syntax: &File) -> bool {
-    syntax
-        .items
-        .iter()
-        .any(|item| matches!(item, Item::Mod(item_mod) if item_mod.content.is_none()))
+    syntax.items.iter().any(|item| {
+        matches!(
+            item,
+            Item::Mod(item_mod)
+                if item_mod.content.is_none() && !attrs_have_cfg_test(&item_mod.attrs)
+        )
+    })
 }
 
 fn check_crate_root_suppressions(

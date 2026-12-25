@@ -64,7 +64,7 @@ pub(crate) struct SourceFileEntry {
     pub(crate) is_test_tree: bool,
     /// Cargo target root classification for this file.
     pub(crate) target_root: TargetRootKind,
-    /// True when the owning crate has only a single `.rs` file in `src/`.
+    /// True when the owning crate has at most one production `.rs` file in `src/`.
     pub(crate) is_single_file_crate: bool,
 }
 
@@ -134,12 +134,8 @@ fn collect_member_sources(
     }
 
     let src_dir = member.root_dir.join("src");
-    let src_rs_count = discovered_paths
-        .iter()
-        .filter(|(path, _)| path.starts_with(&src_dir))
-        .count();
-    let is_single_file_crate = src_rs_count <= 1;
     let test_only_src_modules = classify_cfg_test_src_modules(member, &discovered_paths);
+    let member_start = out_files.len();
 
     for (abs_path, is_non_src_tree) in discovered_paths {
         let rel_path = rel_to_root(&ws.workspace_root, &abs_path);
@@ -151,8 +147,17 @@ fn collect_member_sources(
             crate_name: member.name.clone(),
             is_test_tree,
             target_root,
-            is_single_file_crate,
+            is_single_file_crate: false,
         });
+    }
+
+    let prod_src_rs_count = out_files[member_start..]
+        .iter()
+        .filter(|entry| !entry.is_test_tree && entry.abs_path.starts_with(&src_dir))
+        .count();
+    let is_single_file_crate = prod_src_rs_count <= 1;
+    for entry in &mut out_files[member_start..] {
+        entry.is_single_file_crate = is_single_file_crate;
     }
 
     Ok(())

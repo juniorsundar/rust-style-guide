@@ -5,6 +5,7 @@ mod check_ast_naming_audit;
 mod check_config_manifest;
 mod check_exempt_ratchet;
 mod check_pipeline;
+mod check_test_only_children;
 mod contract;
 mod init_sync;
 mod negative_lints;
