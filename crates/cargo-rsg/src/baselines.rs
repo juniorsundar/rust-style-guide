@@ -231,14 +231,6 @@ pub fn workspace_lints_table() -> Result<toml::Table, BaselineError> {
     })
 }
 
-/// Load and parse the embedded starter `deny.toml` as a raw TOML table.
-pub fn deny_baseline_table() -> Result<toml::Table, BaselineError> {
-    toml::from_str(DENY_TOML).map_err(|source| BaselineError::Parse {
-        name: "deny.toml",
-        source,
-    })
-}
-
 /// Load and parse the declarative overlay for an active Domain Profile.
 pub fn profile_baseline(profile: Profile) -> Result<ProfileBaseline, BaselineError> {
     toml::from_str(profile.baseline_toml()).map_err(|source| BaselineError::Parse {

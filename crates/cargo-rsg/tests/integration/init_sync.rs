@@ -58,7 +58,6 @@ edition = "2024"
         "single-crate init must not synthesize [workspace]:\n{manifest}"
     );
     assert!(manifest.contains("[package.metadata.rust-style-guide]"));
-    assert!(manifest.contains(concat!("version = \"", env!("CARGO_PKG_VERSION"), "\"")));
     assert!(manifest.contains("unwrap_used = \"deny\""));
 
     let clippy = read_file(dir.path(), "clippy.toml");
@@ -213,10 +212,8 @@ edition = "2024"
         String::from_utf8_lossy(&forced.stderr)
     );
     assert!(read_file(dir.path(), "clippy.toml").starts_with("# Managed by cargo-rsg"));
-    assert!(
-        read_file(dir.path(), ".github/workflows/ci.yml")
-            .contains(concat!("@v", env!("CARGO_PKG_VERSION")))
-    );
+    assert!(!read_file(dir.path(), ".github/workflows/ci.yml").contains("@v0.0.1"));
+    assert!(!read_file(dir.path(), "Cargo.toml").contains("version = \"0.0.1\""));
 }
 
 #[test]

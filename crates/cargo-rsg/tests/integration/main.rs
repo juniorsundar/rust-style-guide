@@ -1,6 +1,5 @@
 //! Single consolidated offline integration test target for `cargo-rsg`.
 
-mod bootstrap;
 mod check_ast_naming_audit;
 mod check_cfg_attr_ignore;
 mod check_cfg_attr_suppressions;
@@ -16,6 +15,7 @@ mod check_pipeline;
 mod check_test_branches;
 mod check_test_only_children;
 mod contract;
+mod discovery;
 mod init_sync;
 mod negative_lints;
 mod positive_showcase;
