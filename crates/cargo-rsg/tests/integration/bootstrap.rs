@@ -20,8 +20,8 @@ fn cli_direct_and_cargo_subcommand_version_and_help() {
     assert!(direct_ver.status.success());
     let direct_stdout = String::from_utf8_lossy(&direct_ver.stdout);
     assert!(
-        direct_stdout.contains("0.1.0"),
-        "expected 0.1.0 in `{direct_stdout}`"
+        direct_stdout.contains(env!("CARGO_PKG_VERSION")),
+        "expected the package version in `{direct_stdout}`"
     );
 
     let subcmd_ver = Command::new(cargo_rsg_bin())
@@ -31,8 +31,8 @@ fn cli_direct_and_cargo_subcommand_version_and_help() {
     assert!(subcmd_ver.status.success());
     let subcmd_stdout = String::from_utf8_lossy(&subcmd_ver.stdout);
     assert!(
-        subcmd_stdout.contains("0.1.0"),
-        "expected 0.1.0 in `{subcmd_stdout}`"
+        subcmd_stdout.contains(env!("CARGO_PKG_VERSION")),
+        "expected the package version in `{subcmd_stdout}`"
     );
 
     let help = Command::new(cargo_rsg_bin())

@@ -20,7 +20,7 @@ Download the archive matching your platform and target version `vX.Y.Z` from Git
 On macOS, other platforms, or when building from source, install the tagged release directly with Cargo.
 
 ```bash
-cargo install --git https://github.com/juniorsundar/rust-style-guide --tag v0.1.0 --locked cargo-rsg
+cargo install --git https://github.com/juniorsundar/rust-style-guide --tag v0.2.0 --locked cargo-rsg
 ```
 
 ## 2. Subcommands
@@ -119,7 +119,7 @@ All consumer guardrail configuration goes in `Cargo.toml` metadata, with no extr
 
 ```toml
 [workspace.metadata.rust-style-guide]
-version = "0.1.0"
+version = "0.2.0"
 generated-paths = ["crates/api/src/proto.rs"]
 allow-default-features = ["clap"]
 allow-ignored-tests = ["charges_a_real_card"]
@@ -197,7 +197,7 @@ Large existing workspaces adopt `rust-style-guide` incrementally through an expl
 
 ```toml
 [workspace.metadata.rust-style-guide]
-version = "0.1.0"
+version = "0.2.0"
 exempt-crates = [
   { name = "legacy-parser", reason = "Migrating unwrap() calls in #142" },
 ]
@@ -253,7 +253,7 @@ on:
 
 jobs:
   rsg:
-    uses: juniorsundar/rust-style-guide/.github/workflows/check.yml@v0.1.0
+    uses: juniorsundar/rust-style-guide/.github/workflows/check.yml@v0.2.0
     with:
       # Optional inputs (shown with defaults):
       # working-directory: "."
@@ -272,7 +272,7 @@ On GitLab CI, Buildkite, CircleCI, or self-hosted Linux runners, install the pin
 
 ```bash
 set -euo pipefail
-tag="v0.1.0"
+tag="v0.2.0"
 archive="cargo-rsg-${tag}-x86_64-unknown-linux-musl.tar.gz"
 url="https://github.com/juniorsundar/rust-style-guide/releases/download/${tag}"
 

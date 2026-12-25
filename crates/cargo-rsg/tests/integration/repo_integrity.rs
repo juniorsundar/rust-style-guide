@@ -186,7 +186,6 @@ fn three_way_version_parity_is_locked() {
         .and_then(toml::Value::as_str)
         .expect("verify workspace.metadata.rust-style-guide.version");
 
-    assert_eq!(package_version, "0.1.0");
     assert_eq!(root_meta_version, package_version);
     assert_eq!(verify_meta_version, package_version);
 }

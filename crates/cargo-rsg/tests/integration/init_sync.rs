@@ -58,7 +58,7 @@ edition = "2024"
         "single-crate init must not synthesize [workspace]:\n{manifest}"
     );
     assert!(manifest.contains("[package.metadata.rust-style-guide]"));
-    assert!(manifest.contains("version = \"0.1.0\""));
+    assert!(manifest.contains(concat!("version = \"", env!("CARGO_PKG_VERSION"), "\"")));
     assert!(manifest.contains("unwrap_used = \"deny\""));
 
     let clippy = read_file(dir.path(), "clippy.toml");
@@ -175,8 +175,10 @@ edition = "2024"
     );
 
     // Simulate an older pinned version and older workflow ref, then commit.
-    let downgraded =
-        read_file(dir.path(), "Cargo.toml").replace("version = \"0.1.0\"", "version = \"0.0.1\"");
+    let downgraded = read_file(dir.path(), "Cargo.toml").replace(
+        concat!("version = \"", env!("CARGO_PKG_VERSION"), "\""),
+        "version = \"0.0.1\"",
+    );
     write_file(dir.path(), "Cargo.toml", &downgraded);
     write_file(
         dir.path(),
@@ -211,7 +213,10 @@ edition = "2024"
         String::from_utf8_lossy(&forced.stderr)
     );
     assert!(read_file(dir.path(), "clippy.toml").starts_with("# Managed by cargo-rsg"));
-    assert!(read_file(dir.path(), ".github/workflows/ci.yml").contains("@v0.1.0"));
+    assert!(
+        read_file(dir.path(), ".github/workflows/ci.yml")
+            .contains(concat!("@v", env!("CARGO_PKG_VERSION")))
+    );
 }
 
 #[test]
