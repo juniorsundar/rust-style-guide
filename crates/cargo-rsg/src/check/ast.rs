@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::ext::IdentExt as _;
 use syn::meta::ParseNestedMeta;
 use syn::spanned::Spanned;
@@ -440,10 +440,7 @@ impl AstVisitor<'_> {
         if self.entry.async_only {
             return;
         }
-        let ignore_attr = attrs
-            .iter()
-            .find(|attr| path_is_ident(attr.path(), "ignore"));
-        let Some(ignore_attr) = ignore_attr else {
+        let Some(ignore_line) = find_unapproved_ignore_line(attrs) else {
             return;
         };
 
@@ -456,7 +453,7 @@ impl AstVisitor<'_> {
             rule: "ast.unapproved-ignore".to_owned(),
             severity: Severity::Error,
             path: Some(self.entry.rel_path.clone()),
-            line: Some(ignore_attr.span().start().line),
+            line: Some(ignore_line),
             crate_name: Some(self.entry.crate_name.clone()),
             message: format!("unapproved `#[ignore]` on test `{fn_name}`"),
             help: Some(
@@ -696,19 +693,76 @@ pub(crate) fn visit_cfg_attr_items(
     cfg_test_gated: bool,
     visitor: &mut impl FnMut(TokenStream, bool),
 ) {
-    let test_gated = cfg_test_gated || predicate_requires_test(tokens);
+    let mut predicates = Vec::new();
+    visit_cfg_attr_items_with_predicates(
+        tokens,
+        cfg_test_gated,
+        &mut predicates,
+        &mut |attr_tokens, test_gated, _| visitor(attr_tokens, test_gated),
+    );
+}
 
-    for attr_tokens in split_at_commas(tokens.clone()).into_iter().skip(1) {
+fn visit_cfg_attr_items_with_predicates(
+    tokens: &TokenStream,
+    cfg_test_gated: bool,
+    predicates: &mut Vec<CfgPredicate>,
+    visitor: &mut impl FnMut(TokenStream, bool, &[CfgPredicate]),
+) {
+    let mut parts = split_at_commas(tokens.clone()).into_iter();
+    let Some(predicate_tokens) = parts.next() else {
+        return;
+    };
+    let predicate = parse_cfg_predicate(predicate_tokens);
+    let test_gated = cfg_test_gated || cfg_value_without_test(&predicate) == Some(false);
+    predicates.push(predicate);
+
+    for attr_tokens in parts {
         let mut iter = attr_tokens.clone().into_iter();
         if let (Some(TokenTree::Ident(name)), Some(TokenTree::Group(args)), None) =
             (iter.next(), iter.next(), iter.next())
             && ident_is(&name, "cfg_attr")
         {
-            visit_cfg_attr_items(&args.stream(), test_gated, visitor);
+            visit_cfg_attr_items_with_predicates(&args.stream(), test_gated, predicates, visitor);
         } else {
-            visitor(attr_tokens, test_gated);
+            visitor(attr_tokens, test_gated, predicates.as_slice());
         }
     }
+
+    predicates.pop();
+}
+
+fn find_unapproved_ignore_line(attrs: &[Attribute]) -> Option<usize> {
+    attrs.iter().find_map(|attr| {
+        if path_is_ident(attr.path(), "ignore") {
+            return Some(attr.span().start().line);
+        }
+        if !path_is_ident(attr.path(), "cfg_attr") {
+            return None;
+        }
+        let Meta::List(list) = &attr.meta else {
+            return None;
+        };
+        let mut found_unapproved = false;
+        let mut predicates = Vec::new();
+        visit_cfg_attr_items_with_predicates(
+            &list.tokens,
+            false,
+            &mut predicates,
+            &mut |attr_tokens, _, enclosing_predicates| {
+                if !found_unapproved
+                    && attr_tokens_is_ignore(&attr_tokens)
+                    && !predicates_allow_conditional_ignore(enclosing_predicates)
+                {
+                    found_unapproved = true;
+                }
+            },
+        );
+        found_unapproved.then(|| attr.span().start().line)
+    })
+}
+
+fn attr_tokens_is_ignore(tokens: &TokenStream) -> bool {
+    syn::parse2::<Meta>(tokens.clone()).is_ok_and(|meta| path_is_ident(meta.path(), "ignore"))
 }
 
 fn parse_cfg_attr_tokens(
@@ -740,36 +794,154 @@ fn parse_cfg_attr_tokens(
     });
 }
 
-/// Evaluate a `cfg` predicate with `test` disabled; `None` means it depends on other configuration.
-fn cfg_value_without_test(predicate: TokenStream) -> Option<bool> {
+enum CfgPredicate {
+    Test,
+    Feature(String),
+    Not(Box<Self>),
+    All(Vec<Self>),
+    Any(Vec<Self>),
+    Other,
+}
+
+fn parse_cfg_predicate(predicate: TokenStream) -> CfgPredicate {
     let mut tokens = predicate.into_iter();
     let Some(TokenTree::Ident(name)) = tokens.next() else {
-        return None;
+        return CfgPredicate::Other;
     };
     match (name.unraw().to_string().as_str(), tokens.next()) {
-        ("test", None) => Some(false),
-        ("not", Some(TokenTree::Group(args))) => {
-            let inner = split_at_commas(args.stream()).into_iter().next()?;
-            cfg_value_without_test(inner).map(|value| !value)
+        ("test", None) => CfgPredicate::Test,
+        ("feature", Some(TokenTree::Punct(eq))) if eq.as_char() == '=' => {
+            match (tokens.next(), tokens.next()) {
+                (Some(TokenTree::Literal(lit)), None) => {
+                    if let Ok(Lit::Str(lit_str)) =
+                        syn::parse2::<Lit>(TokenStream::from(TokenTree::Literal(lit)))
+                    {
+                        CfgPredicate::Feature(lit_str.value())
+                    } else {
+                        CfgPredicate::Other
+                    }
+                }
+                _ => CfgPredicate::Other,
+            }
         }
-        ("all", Some(TokenTree::Group(args))) => combine_cfg_values(args.stream(), false),
-        ("any", Some(TokenTree::Group(args))) => combine_cfg_values(args.stream(), true),
-        _ => None,
+        ("not", Some(TokenTree::Group(args)))
+            if args.delimiter() == Delimiter::Parenthesis && tokens.next().is_none() =>
+        {
+            let mut items = split_at_commas(args.stream()).into_iter();
+            if let (Some(inner), None) = (items.next(), items.next()) {
+                CfgPredicate::Not(Box::new(parse_cfg_predicate(inner)))
+            } else {
+                CfgPredicate::Other
+            }
+        }
+        ("all", Some(TokenTree::Group(args)))
+            if args.delimiter() == Delimiter::Parenthesis && tokens.next().is_none() =>
+        {
+            CfgPredicate::All(
+                split_at_commas(args.stream())
+                    .into_iter()
+                    .map(parse_cfg_predicate)
+                    .collect(),
+            )
+        }
+        ("any", Some(TokenTree::Group(args)))
+            if args.delimiter() == Delimiter::Parenthesis && tokens.next().is_none() =>
+        {
+            CfgPredicate::Any(
+                split_at_commas(args.stream())
+                    .into_iter()
+                    .map(parse_cfg_predicate)
+                    .collect(),
+            )
+        }
+        _ => CfgPredicate::Other,
+    }
+}
+
+/// Evaluate a `cfg` predicate with `test` disabled; `None` means it depends on other configuration.
+fn cfg_value_without_test(predicate: &CfgPredicate) -> Option<bool> {
+    match predicate {
+        CfgPredicate::Test => Some(false),
+        CfgPredicate::Feature(_) | CfgPredicate::Other => None,
+        CfgPredicate::Not(inner) => cfg_value_without_test(inner).map(|value| !value),
+        CfgPredicate::All(items) => combine_cfg_values(items, false),
+        CfgPredicate::Any(items) => combine_cfg_values(items, true),
     }
 }
 
 /// Combine `all(...)` (`deciding` = false) or `any(...)` (`deciding` = true) arguments.
-fn combine_cfg_values(args: TokenStream, deciding: bool) -> Option<bool> {
-    let values: Vec<Option<bool>> = split_at_commas(args)
-        .into_iter()
-        .map(cfg_value_without_test)
-        .collect();
+fn combine_cfg_values(items: &[CfgPredicate], deciding: bool) -> Option<bool> {
+    let values: Vec<Option<bool>> = items.iter().map(cfg_value_without_test).collect();
     if values.contains(&Some(deciding)) {
         Some(deciding)
     } else if values.contains(&None) {
         None
     } else {
         Some(!deciding)
+    }
+}
+
+/// Return true when enclosing `cfg_attr` predicates depend only on Cargo features (with `test` = true)
+/// and some choice of features makes their conjunction false.
+fn predicates_allow_conditional_ignore(predicates: &[CfgPredicate]) -> bool {
+    let mut features = Vec::new();
+    if !predicates
+        .iter()
+        .all(|predicate| collect_feature_only_names(predicate, &mut features))
+    {
+        return false;
+    }
+
+    if features.len() > 16 {
+        return [false, true].into_iter().any(|enabled| {
+            !predicates
+                .iter()
+                .all(|predicate| eval_in_test_build(predicate, &|_| enabled))
+        });
+    }
+
+    let combinations = 1u32 << features.len();
+    (0..combinations).any(|mask| {
+        let is_enabled = |name: &str| {
+            features
+                .iter()
+                .position(|feature| feature == name)
+                .is_some_and(|idx| (mask & (1u32 << idx)) != 0)
+        };
+        !predicates
+            .iter()
+            .all(|predicate| eval_in_test_build(predicate, &is_enabled))
+    })
+}
+
+fn collect_feature_only_names(predicate: &CfgPredicate, features: &mut Vec<String>) -> bool {
+    match predicate {
+        CfgPredicate::Test => true,
+        CfgPredicate::Feature(name) => {
+            if !features.contains(name) {
+                features.push(name.clone());
+            }
+            true
+        }
+        CfgPredicate::Not(inner) => collect_feature_only_names(inner, features),
+        CfgPredicate::All(items) | CfgPredicate::Any(items) => items
+            .iter()
+            .all(|item| collect_feature_only_names(item, features)),
+        CfgPredicate::Other => false,
+    }
+}
+
+fn eval_in_test_build(predicate: &CfgPredicate, is_enabled: &impl Fn(&str) -> bool) -> bool {
+    match predicate {
+        CfgPredicate::Test | CfgPredicate::Other => true,
+        CfgPredicate::Feature(name) => is_enabled(name),
+        CfgPredicate::Not(inner) => !eval_in_test_build(inner, is_enabled),
+        CfgPredicate::All(items) => items
+            .iter()
+            .all(|item| eval_in_test_build(item, is_enabled)),
+        CfgPredicate::Any(items) => items
+            .iter()
+            .any(|item| eval_in_test_build(item, is_enabled)),
     }
 }
 
@@ -787,7 +959,9 @@ fn predicate_requires_test(args: &TokenStream) -> bool {
     split_at_commas(args.clone())
         .into_iter()
         .next()
-        .is_some_and(|predicate| cfg_value_without_test(predicate) == Some(false))
+        .is_some_and(|predicate| {
+            cfg_value_without_test(&parse_cfg_predicate(predicate)) == Some(false)
+        })
 }
 
 pub(crate) fn attrs_have_cfg_test(attrs: &[Attribute]) -> bool {
