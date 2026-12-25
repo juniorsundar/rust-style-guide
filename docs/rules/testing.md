@@ -27,7 +27,13 @@ pub struct SmtpMailer {
 }
 
 #[derive(Debug)]
-pub struct MailError;
+pub struct MailError(pub std::io::Error);
+
+impl From<std::io::Error> for MailError {
+    fn from(error: std::io::Error) -> Self {
+        Self(error)
+    }
+}
 
 impl SmtpMailer {
     #[must_use]
@@ -39,14 +45,10 @@ impl SmtpMailer {
         use std::io::Write as _;
 
         let timeout = std::time::Duration::from_secs(5);
-        let mut stream = std::net::TcpStream::connect_timeout(&self.relay, timeout)
-            .map_err(|_error| MailError)?;
-        stream
-            .set_write_timeout(Some(timeout))
-            .map_err(|_error| MailError)?;
-        stream
-            .write_all(message.as_bytes())
-            .map_err(|_error| MailError)
+        let mut stream = std::net::TcpStream::connect_timeout(&self.relay, timeout)?;
+        stream.set_write_timeout(Some(timeout))?;
+        stream.write_all(message.as_bytes())?;
+        Ok(())
     }
 }
 
@@ -65,19 +67,17 @@ pub fn send_receipt(mailer: &Mailer, total_cents: u64) -> Result<(), MailError> 
 }
 
 #[cfg(test)]
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct FakeMailer {
-    sent: std::sync::Mutex<Vec<String>>,
+    outbox: std::sync::mpsc::SyncSender<String>,
 }
 
 #[cfg(test)]
 impl FakeMailer {
     fn send(&self, message: &str) -> Result<(), MailError> {
-        self.sent
-            .lock()
-            .map_err(|_error| MailError)?
-            .push(message.to_owned());
-        Ok(())
+        self.outbox
+            .try_send(message.to_owned())
+            .map_err(|error| MailError(std::io::Error::other(error)))
     }
 }
 
@@ -87,14 +87,10 @@ mod tests {
 
     #[test]
     fn receipt_states_the_total() -> Result<(), MailError> {
-        let mailer = Mailer::Fake(FakeMailer::default());
-        send_receipt(&mailer, 250)?;
+        let (outbox, sent) = std::sync::mpsc::sync_channel(1);
+        send_receipt(&Mailer::Fake(FakeMailer { outbox }), 250)?;
 
-        let Mailer::Fake(fake) = &mailer else {
-            panic!("expected the fake mailer");
-        };
-        let sent = fake.sent.lock().map_err(|_error| MailError)?;
-        assert_eq!(sent.as_slice(), ["paid 250"]);
+        assert_eq!(sent.try_recv(), Ok("paid 250".to_owned()));
         Ok(())
     }
 }

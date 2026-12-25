@@ -94,7 +94,10 @@ A dispatch arm **MUST** only delegate. Each arm makes one call, and the logic st
 pub struct OrderId(u64);
 
 #[derive(Debug)]
-pub struct NotifyError;
+pub enum NotifyError {
+    Email(std::sync::mpsc::SendError<OrderId>),
+    Webhook(std::sync::mpsc::TrySendError<OrderId>),
+}
 
 #[derive(Debug)]
 pub struct EmailNotifier {
@@ -108,13 +111,13 @@ pub struct WebhookNotifier {
 
 impl EmailNotifier {
     fn notify(&self, order: OrderId) -> Result<(), NotifyError> {
-        self.outbox.send(order).map_err(|_error| NotifyError)
+        self.outbox.send(order).map_err(NotifyError::Email)
     }
 }
 
 impl WebhookNotifier {
     fn notify(&self, order: OrderId) -> Result<(), NotifyError> {
-        self.queue.try_send(order).map_err(|_error| NotifyError)
+        self.queue.try_send(order).map_err(NotifyError::Webhook)
     }
 }
 
