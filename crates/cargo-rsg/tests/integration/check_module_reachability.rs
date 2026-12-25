@@ -1,4 +1,4 @@
-//! Offline CLI integration tests for independent-review edge cases on `guardrail-gaps`.
+//! Offline CLI integration tests for how `mod` paths and shared files map to production crates.
 
 use std::path::Path;
 
@@ -471,5 +471,109 @@ fn logic_free_parent_rejects_inline_mod_containing_production_external_child_mod
         !has_diag(&json, "ast.logic-free-parent", "src/clean_parent.rs"),
         "clean_parent.rs with only test-only inline child must pass; diagnostics: {:?}",
         diagnostics(&json)
+    );
+}
+
+fn write_member(root: &Path, dir: &str, name: &str, lib_rs: &str) {
+    write_file(
+        root,
+        &format!("{dir}/Cargo.toml"),
+        &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"),
+    );
+    write_file(root, &format!("{dir}/src/lib.rs"), lib_rs);
+}
+
+#[test]
+fn shared_file_compiled_by_another_member_does_not_make_its_owner_multi_file() {
+    let tmp = TempDir::new().expect("tempdir");
+    write_file(
+        tmp.path(),
+        "Cargo.toml",
+        "[workspace]\nmembers = [\".\", \"crates/alpha\"]\nresolver = \"3\"\n\n[package]\nname = \"root_pkg\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    write_file(
+        tmp.path(),
+        "src/lib.rs",
+        "pub fn root_logic() -> u32 {\n    1\n}\n",
+    );
+    write_file(
+        tmp.path(),
+        "shared/extra.rs",
+        "pub async fn extra() {\n    core::future::ready(()).await;\n}\n",
+    );
+    write_member(
+        tmp.path(),
+        "crates/alpha",
+        "alpha",
+        "#[path = \"../../../shared/extra.rs\"]\npub mod extra;\n\npub fn alpha_logic() -> u32 {\n    2\n}\n",
+    );
+    init_workspace(tmp.path());
+
+    let (_, json) = check_json(tmp.path());
+    assert!(
+        !has_diag(&json, "ast.logic-free-parent", "src/lib.rs"),
+        "root_pkg only compiles its own lib.rs: {:?}",
+        diagnostics(&json)
+    );
+    assert!(
+        has_diag(&json, "ast.logic-free-parent", "crates/alpha/src/lib.rs"),
+        "alpha compiles two production files: {:?}",
+        diagnostics(&json)
+    );
+    assert!(has_crate_diag(
+        &json,
+        "profile.async-required",
+        "alpha",
+        "shared/extra.rs"
+    ));
+    assert!(!has_crate_diag(
+        &json,
+        "profile.async-required",
+        "root_pkg",
+        "shared/extra.rs"
+    ));
+}
+
+#[test]
+fn file_compiled_only_by_an_exempt_member_does_not_require_async_profile_of_its_owner() {
+    let tmp = TempDir::new().expect("tempdir");
+    write_file(
+        tmp.path(),
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"active\", \"legacy\"]\nresolver = \"3\"\n\n[workspace.metadata.rust-style-guide]\nexempt-crates = [{ name = \"legacy\", reason = \"migration\" }]\n",
+    );
+    write_member(
+        tmp.path(),
+        "active",
+        "active",
+        "pub fn active_logic() -> u32 {\n    1\n}\n",
+    );
+    write_file(
+        tmp.path(),
+        "active/extra/shared_async.rs",
+        "#[expect(dead_code, reason = \"shared fixture\")]\nfn internal() {}\n\npub async fn shared() {\n    core::future::ready(()).await;\n}\n",
+    );
+    write_member(
+        tmp.path(),
+        "legacy",
+        "legacy",
+        "#[path = \"../../active/extra/shared_async.rs\"]\npub mod shared_async;\n",
+    );
+    init_workspace(tmp.path());
+
+    let (_, json) = check_json(tmp.path());
+    assert_eq!(
+        diagnostics(&json)
+            .iter()
+            .filter(|diag| diag["crate_name"].as_str() == Some("active"))
+            .count(),
+        0,
+        "active does not compile the shared file: {:?}",
+        diagnostics(&json)
+    );
+    assert_eq!(
+        suppression_paths(&json, "production"),
+        vec!["active/extra/shared_async.rs".to_owned()],
+        "the shipped suppression stays visible under its owner"
     );
 }

@@ -6,7 +6,7 @@ mod check_cfg_attr_suppressions;
 mod check_config_manifest;
 mod check_custom_sources;
 mod check_exempt_ratchet;
-mod check_integration_review;
+mod check_module_reachability;
 mod check_pipeline;
 mod check_test_only_children;
 mod contract;

@@ -389,16 +389,10 @@ impl AstVisitor<'_> {
         if self.in_test_scope {
             return;
         }
-        if self.entry.prod_crates.is_empty() {
+        for crate_name in &self.entry.prod_crates {
             self.first_async_sites
-                .entry(self.entry.crate_name.clone())
+                .entry(crate_name.clone())
                 .or_insert_with(|| (self.entry.rel_path.clone(), line));
-        } else {
-            for crate_name in &self.entry.prod_crates {
-                self.first_async_sites
-                    .entry(crate_name.clone())
-                    .or_insert_with(|| (self.entry.rel_path.clone(), line));
-            }
         }
     }
 

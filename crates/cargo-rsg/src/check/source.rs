@@ -59,7 +59,7 @@ pub(crate) struct SourceFileEntry {
     pub(crate) rel_path: PathBuf,
     /// Owning Cargo package name.
     pub(crate) crate_name: String,
-    /// Non-exempt workspace members whose production targets compile this file.
+    /// Non-exempt workspace members that this file counts as production code for.
     pub(crate) prod_crates: Vec<String>,
     /// True when the file is owned by an exempt crate and only scanned for non-exempt async usage.
     pub(crate) async_only: bool,
@@ -67,7 +67,7 @@ pub(crate) struct SourceFileEntry {
     pub(crate) is_test_tree: bool,
     /// Cargo target root classification for this file.
     pub(crate) target_root: TargetRootKind,
-    /// True when the owning crate has at most one production `.rs` file.
+    /// True when the owning crate has at most one `.rs` file in its production targets.
     pub(crate) is_single_file_crate: bool,
 }
 
@@ -290,12 +290,11 @@ fn build_source_entries(
         }
 
         check_rs_file_name(&file.abs_path, &rel_path, &owner.name, diagnostics);
-        let prod_crates = if !non_exempt_prod_crates.is_empty() {
-            non_exempt_prod_crates
-        } else if !is_test_tree {
+        // A file no target reaches still counts as its owner's production code.
+        let prod_crates = if file.prod_members.is_empty() && !is_test_tree {
             vec![owner.name.clone()]
         } else {
-            Vec::new()
+            non_exempt_prod_crates
         };
         files.push(SourceFileEntry {
             abs_path: file.abs_path,
@@ -311,8 +310,8 @@ fn build_source_entries(
 
     let mut prod_counts: HashMap<String, usize> = HashMap::new();
     for entry in &files {
-        if !entry.is_test_tree && !entry.async_only {
-            *prod_counts.entry(entry.crate_name.clone()).or_insert(0) += 1;
+        for crate_name in &entry.prod_crates {
+            *prod_counts.entry(crate_name.clone()).or_insert(0) += 1;
         }
     }
     for entry in &mut files {
