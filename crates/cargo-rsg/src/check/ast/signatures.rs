@@ -17,14 +17,20 @@ use crate::check::types::{Diagnostic, Severity};
 /// Run `ast.no-string-error`, `ast.no-bool-param`, and `ast.no-impl-into-path` on a production signature.
 pub(super) fn check_function_signature(
     entry: &SourceFileEntry,
-    sig: &Signature,
+    signature: &Signature,
     enclosing_into_path_params: &HashSet<String>,
     aliases: &AliasStack<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    check_no_string_error(entry, sig, aliases, diagnostics);
-    check_no_bool_param(entry, sig, aliases, diagnostics);
-    check_no_impl_into_path(entry, sig, enclosing_into_path_params, aliases, diagnostics);
+    check_no_string_error(entry, signature, aliases, diagnostics);
+    check_no_bool_param(entry, signature, aliases, diagnostics);
+    check_no_impl_into_path(
+        entry,
+        signature,
+        enclosing_into_path_params,
+        aliases,
+        diagnostics,
+    );
 }
 
 /// Collect generic type parameter names in `generics` constrained by `Into<PathBuf>`.
@@ -33,32 +39,25 @@ pub(super) fn collect_into_path_params(
     aliases: &AliasStack<'_>,
 ) -> HashSet<String> {
     let mut params = HashSet::new();
-    let declared_type_params: HashSet<String> = generics
+    let declared: HashSet<String> = generics
         .type_params()
-        .map(|tp| tp.ident.unraw().to_string())
+        .map(|param| param.ident.unraw().to_string())
         .collect();
 
-    for tp in generics.type_params() {
-        if bounds_contain_into_pathbuf(&tp.bounds, aliases) {
-            params.insert(tp.ident.unraw().to_string());
+    for param in generics.type_params() {
+        if bounds_contain_into_pathbuf(&param.bounds, aliases) {
+            params.insert(param.ident.unraw().to_string());
         }
     }
 
     if let Some(where_clause) = &generics.where_clause {
         for predicate in &where_clause.predicates {
             if let WherePredicate::Type(pred_type) = predicate
-                && let Type::Path(tp) = unwrap_parens(&pred_type.bounded_ty)
-                && tp.qself.is_none()
-                && tp.path.leading_colon.is_none()
-                && tp.path.segments.len() == 1
-                && let Some(seg) = tp.path.segments.first()
+                && let Some(name) = single_segment_ident(&pred_type.bounded_ty)
+                && declared.contains(&name)
+                && bounds_contain_into_pathbuf(&pred_type.bounds, aliases)
             {
-                let name = seg.ident.unraw().to_string();
-                if declared_type_params.contains(&name)
-                    && bounds_contain_into_pathbuf(&pred_type.bounds, aliases)
-                {
-                    params.insert(name);
-                }
+                params.insert(name);
             }
         }
     }
@@ -66,18 +65,36 @@ pub(super) fn collect_into_path_params(
     params
 }
 
+fn single_segment_ident(type_node: &Type) -> Option<String> {
+    let Type::Path(type_path) = unwrap_parens(type_node) else {
+        return None;
+    };
+    if type_path.qself.is_none()
+        && type_path.path.leading_colon.is_none()
+        && type_path.path.segments.len() == 1
+    {
+        type_path
+            .path
+            .segments
+            .first()
+            .map(|segment| segment.ident.unraw().to_string())
+    } else {
+        None
+    }
+}
+
 fn check_no_string_error(
     entry: &SourceFileEntry,
-    sig: &Signature,
+    signature: &Signature,
     aliases: &AliasStack<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let ReturnType::Type(_, ret_ty) = &sig.output else {
+    let ReturnType::Type(_, return_type) = &signature.output else {
         return;
     };
 
     let mut violation_lines = Vec::new();
-    find_string_error_results(ret_ty, aliases, 0, &mut violation_lines);
+    find_string_error_results(return_type, aliases, 0, &mut violation_lines);
     for line in violation_lines {
         diagnostics.push(Diagnostic {
             rule: "ast.no-string-error".to_owned(),
@@ -87,7 +104,7 @@ fn check_no_string_error(
             crate_name: Some(entry.crate_name.clone()),
             message: format!(
                 "function `{}` returns `Result<_, String>` in production source",
-                sig.ident.unraw()
+                signature.ident.unraw()
             ),
             help: Some(
                 "Define a typed error enum (e.g. with `thiserror::Error`) instead of returning `String` errors."
@@ -98,7 +115,7 @@ fn check_no_string_error(
 }
 
 fn find_string_error_results(
-    ty: &Type,
+    type_node: &Type,
     aliases: &AliasStack<'_>,
     depth: usize,
     out_lines: &mut Vec<usize>,
@@ -107,12 +124,12 @@ fn find_string_error_results(
         return;
     }
 
-    let ty = unwrap_parens(ty);
-    if let Type::Path(type_path) = ty {
+    let type_node = unwrap_parens(type_node);
+    if let Type::Path(type_path) = type_node {
         if type_path.qself.is_none() {
-            if let Some(last_seg) = type_path.path.segments.last()
+            if let Some(last_segment) = type_path.path.segments.last()
                 && is_result_path(&type_path.path, aliases)
-                && let PathArguments::AngleBracketed(args) = &last_seg.arguments
+                && let PathArguments::AngleBracketed(args) = &last_segment.arguments
             {
                 let type_args: Vec<&Type> = args
                     .args
@@ -131,19 +148,14 @@ fn find_string_error_results(
                 }
             }
 
-            // Expand single-segment in-file `type` aliases (e.g. `type MyRes<T> = Result<T, String>`).
-            if type_path.path.leading_colon.is_none()
-                && type_path.path.segments.len() == 1
-                && let Some(seg) = type_path.path.segments.first()
+            if let Some(name) = single_segment_ident(type_node)
+                && let Some(aliased) = aliases.lookup_type_alias(&name)
             {
-                let name = seg.ident.unraw().to_string();
-                if let Some(aliased) = aliases.lookup_type_alias(&name) {
-                    let mut alias_hits = Vec::new();
-                    find_string_error_results(aliased, aliases, depth + 1, &mut alias_hits);
-                    if !alias_hits.is_empty() {
-                        out_lines.push(type_path.span().start().line);
-                        return;
-                    }
+                let mut alias_hits = Vec::new();
+                find_string_error_results(aliased, aliases, depth + 1, &mut alias_hits);
+                if !alias_hits.is_empty() {
+                    out_lines.push(type_path.span().start().line);
+                    return;
                 }
             }
         }
@@ -152,34 +164,42 @@ fn find_string_error_results(
             find_string_error_results(&qself.ty, aliases, depth + 1, out_lines);
         }
         visit_path_args_for_string_error(&type_path.path, aliases, depth + 1, out_lines);
-    } else if let Type::Reference(ty_ref) = ty {
-        find_string_error_results(&ty_ref.elem, aliases, depth + 1, out_lines);
-    } else if let Type::Ptr(ty_ptr) = ty {
-        find_string_error_results(&ty_ptr.elem, aliases, depth + 1, out_lines);
-    } else if let Type::Slice(ty_slice) = ty {
-        find_string_error_results(&ty_slice.elem, aliases, depth + 1, out_lines);
-    } else if let Type::Array(ty_array) = ty {
-        find_string_error_results(&ty_array.elem, aliases, depth + 1, out_lines);
-    } else if let Type::Tuple(ty_tuple) = ty {
-        for elem in &ty_tuple.elems {
+    } else if let Some(inner) = wrapped_inner_type(type_node) {
+        find_string_error_results(inner, aliases, depth + 1, out_lines);
+    } else if let Type::Tuple(tuple) = type_node {
+        for elem in &tuple.elems {
             find_string_error_results(elem, aliases, depth + 1, out_lines);
         }
-    } else if let Type::ImplTrait(impl_trait) = ty {
+    } else if let Type::ImplTrait(impl_trait) = type_node {
         for bound in &impl_trait.bounds {
             if let TypeParamBound::Trait(trait_bound) = bound {
                 visit_path_args_for_string_error(&trait_bound.path, aliases, depth + 1, out_lines);
             }
         }
-    } else if let Type::TraitObject(trait_obj) = ty {
+    } else if let Type::TraitObject(trait_obj) = type_node {
         for bound in &trait_obj.bounds {
             if let TypeParamBound::Trait(trait_bound) = bound {
                 visit_path_args_for_string_error(&trait_bound.path, aliases, depth + 1, out_lines);
             }
         }
-    } else if let Type::BareFn(bare_fn) = ty
+    } else if let Type::BareFn(bare_fn) = type_node
         && let ReturnType::Type(_, output) = &bare_fn.output
     {
         find_string_error_results(output, aliases, depth + 1, out_lines);
+    }
+}
+
+fn wrapped_inner_type(type_node: &Type) -> Option<&Type> {
+    if let Type::Reference(inner) = type_node {
+        Some(&inner.elem)
+    } else if let Type::Ptr(inner) = type_node {
+        Some(&inner.elem)
+    } else if let Type::Slice(inner) = type_node {
+        Some(&inner.elem)
+    } else if let Type::Array(inner) = type_node {
+        Some(&inner.elem)
+    } else {
+        None
     }
 }
 
@@ -189,8 +209,8 @@ fn visit_path_args_for_string_error(
     depth: usize,
     out_lines: &mut Vec<usize>,
 ) {
-    for seg in &path.segments {
-        match &seg.arguments {
+    for segment in &path.segments {
+        match &segment.arguments {
             PathArguments::None => {}
             PathArguments::AngleBracketed(args) => {
                 for arg in &args.args {
@@ -215,50 +235,43 @@ fn visit_path_args_for_string_error(
 
 fn is_result_path(path: &syn::Path, aliases: &AliasStack<'_>) -> bool {
     let resolved = aliases.resolve_path(path);
-    let segs: Vec<&str> = resolved.iter().map(String::as_str).collect();
+    let segments: Vec<&str> = resolved.iter().map(String::as_str).collect();
     matches!(
-        segs.as_slice(),
+        segments.as_slice(),
         ["Result"] | ["result", "Result"] | ["std" | "core", "result", "Result"]
     )
 }
 
-fn is_string_type(ty: &Type, aliases: &AliasStack<'_>, depth: usize) -> bool {
+fn is_string_type(type_node: &Type, aliases: &AliasStack<'_>, depth: usize) -> bool {
     if depth >= MAX_ALIAS_DEPTH {
         return false;
     }
-    let Type::Path(tp) = unwrap_parens(ty) else {
+    let Type::Path(type_path) = unwrap_parens(type_node) else {
         return false;
     };
-    if tp.qself.is_some() {
+    if type_path.qself.is_some() {
         return false;
     }
-    let resolved = aliases.resolve_path(&tp.path);
-    let segs: Vec<&str> = resolved.iter().map(String::as_str).collect();
+    let resolved = aliases.resolve_path(&type_path.path);
+    let segments: Vec<&str> = resolved.iter().map(String::as_str).collect();
     if matches!(
-        segs.as_slice(),
+        segments.as_slice(),
         ["String"] | ["string", "String"] | ["std" | "alloc", "string", "String"]
     ) {
         return true;
     }
-    if tp.path.leading_colon.is_none()
-        && tp.path.segments.len() == 1
-        && let Some(seg) = tp.path.segments.first()
-    {
-        let name = seg.ident.unraw().to_string();
-        if let Some(aliased) = aliases.lookup_type_alias(&name) {
-            return is_string_type(aliased, aliases, depth + 1);
-        }
-    }
-    false
+    single_segment_ident(type_node)
+        .and_then(|name| aliases.lookup_type_alias(&name))
+        .is_some_and(|aliased| is_string_type(aliased, aliases, depth + 1))
 }
 
 fn check_no_bool_param(
     entry: &SourceFileEntry,
-    sig: &Signature,
+    signature: &Signature,
     aliases: &AliasStack<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let typed_params: Vec<&PatType> = sig
+    let typed_params: Vec<&PatType> = signature
         .inputs
         .iter()
         .filter_map(|arg| match arg {
@@ -281,7 +294,7 @@ fn check_no_bool_param(
                 crate_name: Some(entry.crate_name.clone()),
                 message: format!(
                     "function `{}` takes a `bool` parameter alongside other parameters in production source",
-                    sig.ident.unraw()
+                    signature.ident.unraw()
                 ),
                 help: Some(
                     "Replace boolean flag parameters with a descriptive two-variant enum or options struct."
@@ -292,51 +305,44 @@ fn check_no_bool_param(
     }
 }
 
-fn is_bool_type(ty: &Type, aliases: &AliasStack<'_>, depth: usize) -> bool {
+fn is_bool_type(type_node: &Type, aliases: &AliasStack<'_>, depth: usize) -> bool {
     if depth >= MAX_ALIAS_DEPTH {
         return false;
     }
-    let ty = unwrap_parens(ty);
-    if let Type::Reference(ty_ref) = ty {
-        return is_bool_type(&ty_ref.elem, aliases, depth + 1);
+    let type_node = unwrap_parens(type_node);
+    if let Type::Reference(reference) = type_node {
+        return is_bool_type(&reference.elem, aliases, depth + 1);
     }
-    let Type::Path(tp) = ty else {
+    let Type::Path(type_path) = type_node else {
         return false;
     };
-    if tp.qself.is_some() {
+    if type_path.qself.is_some() {
         return false;
     }
-    let resolved = aliases.resolve_path(&tp.path);
-    let segs: Vec<&str> = resolved.iter().map(String::as_str).collect();
+    let resolved = aliases.resolve_path(&type_path.path);
+    let segments: Vec<&str> = resolved.iter().map(String::as_str).collect();
     if matches!(
-        segs.as_slice(),
+        segments.as_slice(),
         ["bool"] | ["primitive", "bool"] | ["std" | "core", "primitive", "bool"]
     ) {
         return true;
     }
-    if tp.path.leading_colon.is_none()
-        && tp.path.segments.len() == 1
-        && let Some(seg) = tp.path.segments.first()
-    {
-        let name = seg.ident.unraw().to_string();
-        if let Some(aliased) = aliases.lookup_type_alias(&name) {
-            return is_bool_type(aliased, aliases, depth + 1);
-        }
-    }
-    false
+    single_segment_ident(type_node)
+        .and_then(|name| aliases.lookup_type_alias(&name))
+        .is_some_and(|aliased| is_bool_type(aliased, aliases, depth + 1))
 }
 
 fn check_no_impl_into_path(
     entry: &SourceFileEntry,
-    sig: &Signature,
+    signature: &Signature,
     enclosing_into_path_params: &HashSet<String>,
     aliases: &AliasStack<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let mut fn_into_path_params = collect_into_path_params(&sig.generics, aliases);
+    let mut fn_into_path_params = collect_into_path_params(&signature.generics, aliases);
     fn_into_path_params.extend(enclosing_into_path_params.iter().cloned());
 
-    for arg in &sig.inputs {
+    for arg in &signature.inputs {
         let FnArg::Typed(pat_type) = arg else {
             continue;
         };
@@ -359,7 +365,7 @@ fn check_no_impl_into_path(
                 crate_name: Some(entry.crate_name.clone()),
                 message: format!(
                     "function `{}` takes an `impl Into<PathBuf>` parameter in production source",
-                    sig.ident.unraw()
+                    signature.ident.unraw()
                 ),
                 help: Some(
                     "Accept `&Path` (for borrowed paths) or `PathBuf` (for owned paths) instead of `impl Into<PathBuf>`."
@@ -370,15 +376,15 @@ fn check_no_impl_into_path(
     }
 }
 
-fn find_impl_into_path(ty: &Type, aliases: &AliasStack<'_>, out_lines: &mut Vec<usize>) {
-    let ty = unwrap_parens(ty);
-    if let Type::ImplTrait(impl_trait) = ty {
+fn find_impl_into_path(type_node: &Type, aliases: &AliasStack<'_>, out_lines: &mut Vec<usize>) {
+    let type_node = unwrap_parens(type_node);
+    if let Type::ImplTrait(impl_trait) = type_node {
         if bounds_contain_into_pathbuf(&impl_trait.bounds, aliases) {
             out_lines.push(impl_trait.span().start().line);
         }
-    } else if let Type::Path(tp) = ty {
-        for seg in &tp.path.segments {
-            if let PathArguments::AngleBracketed(args) = &seg.arguments {
+    } else if let Type::Path(type_path) = type_node {
+        for segment in &type_path.path.segments {
+            if let PathArguments::AngleBracketed(args) = &segment.arguments {
                 for arg in &args.args {
                     if let GenericArgument::Type(inner) = arg {
                         find_impl_into_path(inner, aliases, out_lines);
@@ -386,16 +392,10 @@ fn find_impl_into_path(ty: &Type, aliases: &AliasStack<'_>, out_lines: &mut Vec<
                 }
             }
         }
-    } else if let Type::Reference(ty_ref) = ty {
-        find_impl_into_path(&ty_ref.elem, aliases, out_lines);
-    } else if let Type::Ptr(ty_ptr) = ty {
-        find_impl_into_path(&ty_ptr.elem, aliases, out_lines);
-    } else if let Type::Slice(ty_slice) = ty {
-        find_impl_into_path(&ty_slice.elem, aliases, out_lines);
-    } else if let Type::Array(ty_array) = ty {
-        find_impl_into_path(&ty_array.elem, aliases, out_lines);
-    } else if let Type::Tuple(ty_tuple) = ty {
-        for elem in &ty_tuple.elems {
+    } else if let Some(inner) = wrapped_inner_type(type_node) {
+        find_impl_into_path(inner, aliases, out_lines);
+    } else if let Type::Tuple(tuple) = type_node {
+        for elem in &tuple.elems {
             find_impl_into_path(elem, aliases, out_lines);
         }
     }
@@ -410,17 +410,17 @@ fn bounds_contain_into_pathbuf(
             return false;
         };
         let resolved = aliases.resolve_path(&trait_bound.path);
-        let segs: Vec<&str> = resolved.iter().map(String::as_str).collect();
+        let segments: Vec<&str> = resolved.iter().map(String::as_str).collect();
         if !matches!(
-            segs.as_slice(),
+            segments.as_slice(),
             ["Into"] | ["convert", "Into"] | ["std" | "core", "convert", "Into"]
         ) {
             return false;
         }
-        let Some(last_seg) = trait_bound.path.segments.last() else {
+        let Some(last_segment) = trait_bound.path.segments.last() else {
             return false;
         };
-        let PathArguments::AngleBracketed(args) = &last_seg.arguments else {
+        let PathArguments::AngleBracketed(args) = &last_segment.arguments else {
             return false;
         };
         let type_args: Vec<&Type> = args
@@ -438,48 +438,36 @@ fn bounds_contain_into_pathbuf(
     })
 }
 
-fn is_pathbuf_type(ty: &Type, aliases: &AliasStack<'_>, depth: usize) -> bool {
+fn is_pathbuf_type(type_node: &Type, aliases: &AliasStack<'_>, depth: usize) -> bool {
     if depth >= MAX_ALIAS_DEPTH {
         return false;
     }
-    let Type::Path(tp) = unwrap_parens(ty) else {
+    let Type::Path(type_path) = unwrap_parens(type_node) else {
         return false;
     };
-    if tp.qself.is_some() {
+    if type_path.qself.is_some() {
         return false;
     }
-    let resolved = aliases.resolve_path(&tp.path);
-    let segs: Vec<&str> = resolved.iter().map(String::as_str).collect();
+    let resolved = aliases.resolve_path(&type_path.path);
+    let segments: Vec<&str> = resolved.iter().map(String::as_str).collect();
     if matches!(
-        segs.as_slice(),
+        segments.as_slice(),
         ["PathBuf"] | ["path", "PathBuf"] | ["std", "path", "PathBuf"]
     ) {
         return true;
     }
-    if tp.path.leading_colon.is_none()
-        && tp.path.segments.len() == 1
-        && let Some(seg) = tp.path.segments.first()
-    {
-        let name = seg.ident.unraw().to_string();
-        if let Some(aliased) = aliases.lookup_type_alias(&name) {
-            return is_pathbuf_type(aliased, aliases, depth + 1);
-        }
-    }
-    false
+    single_segment_ident(type_node)
+        .and_then(|name| aliases.lookup_type_alias(&name))
+        .is_some_and(|aliased| is_pathbuf_type(aliased, aliases, depth + 1))
 }
 
-fn type_mentions_any_param(ty: &Type, params: &HashSet<String>) -> bool {
-    let ty = unwrap_parens(ty);
-    if let Type::Path(tp) = ty {
-        if tp.qself.is_none()
-            && tp.path.leading_colon.is_none()
-            && tp.path.segments.len() == 1
-            && let Some(seg) = tp.path.segments.first()
-            && params.contains(&seg.ident.unraw().to_string())
-        {
+fn type_mentions_any_param(type_node: &Type, params: &HashSet<String>) -> bool {
+    let type_node = unwrap_parens(type_node);
+    if let Type::Path(type_path) = type_node {
+        if single_segment_ident(type_node).is_some_and(|name| params.contains(&name)) {
             return true;
         }
-        tp.path.segments.iter().any(|seg| match &seg.arguments {
+        type_path.path.segments.iter().any(|segment| match &segment.arguments {
             PathArguments::None => false,
             PathArguments::AngleBracketed(args) => args.args.iter().any(|arg| {
                 if let GenericArgument::Type(inner) = arg {
@@ -497,16 +485,10 @@ fn type_mentions_any_param(ty: &Type, params: &HashSet<String>) -> bool {
                     || matches!(&args.output, ReturnType::Type(_, out) if type_mentions_any_param(out, params))
             }
         })
-    } else if let Type::Reference(ty_ref) = ty {
-        type_mentions_any_param(&ty_ref.elem, params)
-    } else if let Type::Ptr(ty_ptr) = ty {
-        type_mentions_any_param(&ty_ptr.elem, params)
-    } else if let Type::Slice(ty_slice) = ty {
-        type_mentions_any_param(&ty_slice.elem, params)
-    } else if let Type::Array(ty_array) = ty {
-        type_mentions_any_param(&ty_array.elem, params)
-    } else if let Type::Tuple(ty_tuple) = ty {
-        ty_tuple
+    } else if let Some(inner) = wrapped_inner_type(type_node) {
+        type_mentions_any_param(inner, params)
+    } else if let Type::Tuple(tuple) = type_node {
+        tuple
             .elems
             .iter()
             .any(|elem| type_mentions_any_param(elem, params))

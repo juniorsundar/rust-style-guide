@@ -6,14 +6,16 @@ use std::path::PathBuf;
 
 use syn::visit::{self, Visit};
 use syn::{
-    Arm, Attribute, Block, ExprAsync, Field, File, ImplItem, ImplItemFn, Item, ItemFn, ItemImpl,
-    ItemMod, ItemType, Local, TraitItem, TraitItemFn, TypeTraitObject, Variant,
+    Arm, Attribute, Block, ExprAsync, Field, File, ImplItem, ImplItemFn, ImplItemType, Item,
+    ItemFn, ItemImpl, ItemMod, ItemType, Local, Signature, TraitItem, TraitItemFn, TraitItemType,
+    TypeTraitObject, Variant,
 };
 
 use crate::baselines::Profile;
 use crate::check::ast::aliases::AliasStack;
 use crate::check::ast::cfg::{
-    TestGating, attrs_have_cfg_test, attrs_have_feature_gate, attrs_have_test_attr, item_attrs,
+    TestGating, attrs_have_cfg_test, attrs_have_feature_gate, attrs_have_test_attr,
+    impl_item_attrs, item_attrs, trait_item_attrs,
 };
 use crate::check::ast::dyn_trait::{
     TypeAliasContext, check_dyn_trait_object, is_path_allowed_dyn_trait,
@@ -42,18 +44,20 @@ pub(crate) fn check_ast_and_audit(
     no_dyn_trait_crates: &HashSet<String>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(SuppressionAudit, Vec<LargeFileHint>), CheckError> {
-    let allow_ignored: HashSet<&str> = ws
-        .metadata
-        .allow_ignored_tests
-        .iter()
-        .map(String::as_str)
-        .collect();
-    let allowed_dyn_paths =
-        normalize_allowed_dyn_paths(ws.metadata.allow_dyn_trait.iter().map(|e| e.path.clone()));
     let ctx = AstCheckContext {
-        allow_ignored,
+        allow_ignored: ws
+            .metadata
+            .allow_ignored_tests
+            .iter()
+            .map(String::as_str)
+            .collect(),
         no_dyn_trait_crates,
-        allowed_dyn_paths,
+        allowed_dyn_paths: normalize_allowed_dyn_paths(
+            ws.metadata
+                .allow_dyn_trait
+                .iter()
+                .map(|entry| entry.path.as_str()),
+        ),
     };
     let mut audit = SuppressionAudit::default();
     let mut large_files = Vec::new();
@@ -71,7 +75,6 @@ pub(crate) fn check_ast_and_audit(
     }
 
     emit_async_profile_diagnostics(ws, test_support_crates, first_async_sites, diagnostics);
-
     audit.production.sort();
     audit.test.sort();
     large_files.sort();
@@ -177,7 +180,7 @@ fn emit_async_profile_diagnostics(
     first_async_sites: BTreeMap<String, (PathBuf, usize)>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let crates_requiring_async_profile: HashSet<&str> = ws
+    let crates_requiring_async: HashSet<&str> = ws
         .members
         .iter()
         .filter(|member| {
@@ -189,7 +192,7 @@ fn emit_async_profile_diagnostics(
         .collect();
 
     for (crate_name, (path, line)) in first_async_sites {
-        if crates_requiring_async_profile.contains(crate_name.as_str()) {
+        if crates_requiring_async.contains(crate_name.as_str()) {
             diagnostics.push(Diagnostic {
                 rule: "profile.async-required".to_owned(),
                 severity: Severity::Error,
@@ -229,6 +232,13 @@ impl ProdRuleScope {
             Self::Full => true,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FnKind {
+    Free,
+    ImplMethod,
+    TraitMethod,
 }
 
 struct AstVisitor<'a, 'ast> {
@@ -368,6 +378,65 @@ impl<'a> AstVisitor<'a, '_> {
         let crate_bare = format!("{}::{fn_name}", self.entry.crate_name);
         self.allow_ignored.contains(crate_bare.as_str())
     }
+
+    fn visit_fn_like(
+        &mut self,
+        kind: FnKind,
+        attrs: &[Attribute],
+        signature: &Signature,
+        recurse: impl FnOnce(&mut Self),
+    ) {
+        let prev_test = self.in_test_scope;
+        let prev_feature = self.in_feature_gate;
+        if attrs_have_cfg_test(attrs) || attrs_have_test_attr(attrs) {
+            self.in_test_scope = true;
+        }
+        if attrs_have_feature_gate(attrs) {
+            self.in_feature_gate = true;
+        }
+        if let Some(asyncness) = &signature.asyncness {
+            self.record_production_async(asyncness.span.start().line);
+        }
+        if self.prod_scope.checks_signatures() && !self.in_test_scope {
+            match kind {
+                FnKind::Free | FnKind::TraitMethod => {
+                    let empty = HashSet::new();
+                    check_function_signature(
+                        self.entry,
+                        signature,
+                        &empty,
+                        &self.aliases,
+                        self.diagnostics,
+                    );
+                }
+                FnKind::ImplMethod if !self.in_trait_impl => {
+                    check_function_signature(
+                        self.entry,
+                        signature,
+                        &self.enclosing_into_path_params,
+                        &self.aliases,
+                        self.diagnostics,
+                    );
+                }
+                FnKind::ImplMethod => {}
+            }
+        }
+        if kind != FnKind::TraitMethod {
+            self.check_ignore_attr(&signature.ident.to_string(), attrs);
+        }
+        recurse(self);
+        self.in_test_scope = prev_test;
+        self.in_feature_gate = prev_feature;
+    }
+
+    fn visit_with_cfg_test(&mut self, attrs: &[Attribute], recurse: impl FnOnce(&mut Self)) {
+        let prev_test = self.in_test_scope;
+        if attrs_have_cfg_test(attrs) {
+            self.in_test_scope = true;
+        }
+        recurse(self);
+        self.in_test_scope = prev_test;
+    }
 }
 
 impl<'ast> Visit<'ast> for AstVisitor<'_, 'ast> {
@@ -429,65 +498,63 @@ impl<'ast> Visit<'ast> for AstVisitor<'_, 'ast> {
     }
 
     fn visit_item_type(&mut self, item_type: &'ast ItemType) {
-        let prev_test = self.in_test_scope;
-        if attrs_have_cfg_test(&item_type.attrs) {
-            self.in_test_scope = true;
-        }
-        for attr in &item_type.attrs {
-            self.visit_attribute(attr);
-        }
-        self.visit_visibility(&item_type.vis);
-        self.visit_ident(&item_type.ident);
-        self.visit_generics(&item_type.generics);
-        let prev_ctx = self.type_alias_ctx;
-        self.type_alias_ctx = TypeAliasContext::Inside;
-        self.visit_type(&item_type.ty);
-        self.type_alias_ctx = prev_ctx;
-        self.in_test_scope = prev_test;
+        self.visit_with_cfg_test(&item_type.attrs, |this| {
+            for attr in &item_type.attrs {
+                this.visit_attribute(attr);
+            }
+            this.visit_visibility(&item_type.vis);
+            this.visit_ident(&item_type.ident);
+            this.visit_generics(&item_type.generics);
+            let prev_ctx = this.type_alias_ctx;
+            this.type_alias_ctx = TypeAliasContext::Inside;
+            this.visit_type(&item_type.ty);
+            this.type_alias_ctx = prev_ctx;
+        });
+    }
+
+    fn visit_impl_item_type(&mut self, item_type: &'ast ImplItemType) {
+        self.visit_with_cfg_test(&item_type.attrs, |this| {
+            for attr in &item_type.attrs {
+                this.visit_attribute(attr);
+            }
+            this.visit_visibility(&item_type.vis);
+            this.visit_ident(&item_type.ident);
+            this.visit_generics(&item_type.generics);
+            let prev_ctx = this.type_alias_ctx;
+            this.type_alias_ctx = TypeAliasContext::Inside;
+            this.visit_type(&item_type.ty);
+            this.type_alias_ctx = prev_ctx;
+        });
+    }
+
+    fn visit_trait_item_type(&mut self, item_type: &'ast TraitItemType) {
+        self.visit_with_cfg_test(&item_type.attrs, |this| {
+            for attr in &item_type.attrs {
+                this.visit_attribute(attr);
+            }
+            this.visit_ident(&item_type.ident);
+            this.visit_generics(&item_type.generics);
+            for bound in &item_type.bounds {
+                this.visit_type_param_bound(bound);
+            }
+            if let Some((_, default_ty)) = &item_type.default {
+                let prev_ctx = this.type_alias_ctx;
+                this.type_alias_ctx = TypeAliasContext::Inside;
+                this.visit_type(default_ty);
+                this.type_alias_ctx = prev_ctx;
+            }
+        });
     }
 
     fn visit_item_fn(&mut self, item_fn: &'ast ItemFn) {
-        let prev_test = self.in_test_scope;
-        let prev_feature = self.in_feature_gate;
-        if attrs_have_cfg_test(&item_fn.attrs) || attrs_have_test_attr(&item_fn.attrs) {
-            self.in_test_scope = true;
-        }
-        if attrs_have_feature_gate(&item_fn.attrs) {
-            self.in_feature_gate = true;
-        }
-        if let Some(asyncness) = &item_fn.sig.asyncness {
-            self.record_production_async(asyncness.span.start().line);
-        }
-        if self.prod_scope.checks_signatures() && !self.in_test_scope {
-            let empty_params = HashSet::new();
-            check_function_signature(
-                self.entry,
-                &item_fn.sig,
-                &empty_params,
-                &self.aliases,
-                self.diagnostics,
-            );
-        }
-        self.check_ignore_attr(&item_fn.sig.ident.to_string(), &item_fn.attrs);
-        visit::visit_item_fn(self, item_fn);
-        self.in_test_scope = prev_test;
-        self.in_feature_gate = prev_feature;
+        self.visit_fn_like(FnKind::Free, &item_fn.attrs, &item_fn.sig, |this| {
+            visit::visit_item_fn(this, item_fn);
+        });
     }
 
     fn visit_impl_item(&mut self, item: &'ast ImplItem) {
         let prev_test = self.in_test_scope;
-        let attrs = if let ImplItem::Const(node) = item {
-            Some(node.attrs.as_slice())
-        } else if let ImplItem::Fn(node) = item {
-            Some(node.attrs.as_slice())
-        } else if let ImplItem::Type(node) = item {
-            Some(node.attrs.as_slice())
-        } else if let ImplItem::Macro(node) = item {
-            Some(node.attrs.as_slice())
-        } else {
-            None
-        };
-        if attrs.is_some_and(attrs_have_cfg_test) {
+        if impl_item_attrs(item).is_some_and(attrs_have_cfg_test) {
             self.in_test_scope = true;
         }
         visit::visit_impl_item(self, item);
@@ -495,46 +562,14 @@ impl<'ast> Visit<'ast> for AstVisitor<'_, 'ast> {
     }
 
     fn visit_impl_item_fn(&mut self, item_fn: &'ast ImplItemFn) {
-        let prev_test = self.in_test_scope;
-        let prev_feature = self.in_feature_gate;
-        if attrs_have_cfg_test(&item_fn.attrs) || attrs_have_test_attr(&item_fn.attrs) {
-            self.in_test_scope = true;
-        }
-        if attrs_have_feature_gate(&item_fn.attrs) {
-            self.in_feature_gate = true;
-        }
-        if let Some(asyncness) = &item_fn.sig.asyncness {
-            self.record_production_async(asyncness.span.start().line);
-        }
-        if self.prod_scope.checks_signatures() && !self.in_test_scope && !self.in_trait_impl {
-            check_function_signature(
-                self.entry,
-                &item_fn.sig,
-                &self.enclosing_into_path_params,
-                &self.aliases,
-                self.diagnostics,
-            );
-        }
-        self.check_ignore_attr(&item_fn.sig.ident.to_string(), &item_fn.attrs);
-        visit::visit_impl_item_fn(self, item_fn);
-        self.in_test_scope = prev_test;
-        self.in_feature_gate = prev_feature;
+        self.visit_fn_like(FnKind::ImplMethod, &item_fn.attrs, &item_fn.sig, |this| {
+            visit::visit_impl_item_fn(this, item_fn);
+        });
     }
 
     fn visit_trait_item(&mut self, item: &'ast TraitItem) {
         let prev_test = self.in_test_scope;
-        let attrs = if let TraitItem::Const(node) = item {
-            Some(node.attrs.as_slice())
-        } else if let TraitItem::Fn(node) = item {
-            Some(node.attrs.as_slice())
-        } else if let TraitItem::Type(node) = item {
-            Some(node.attrs.as_slice())
-        } else if let TraitItem::Macro(node) = item {
-            Some(node.attrs.as_slice())
-        } else {
-            None
-        };
-        if attrs.is_some_and(attrs_have_cfg_test) {
+        if trait_item_attrs(item).is_some_and(attrs_have_cfg_test) {
             self.in_test_scope = true;
         }
         visit::visit_trait_item(self, item);
@@ -542,66 +577,25 @@ impl<'ast> Visit<'ast> for AstVisitor<'_, 'ast> {
     }
 
     fn visit_trait_item_fn(&mut self, item_fn: &'ast TraitItemFn) {
-        let prev_test = self.in_test_scope;
-        let prev_feature = self.in_feature_gate;
-        if attrs_have_cfg_test(&item_fn.attrs) || attrs_have_test_attr(&item_fn.attrs) {
-            self.in_test_scope = true;
-        }
-        if attrs_have_feature_gate(&item_fn.attrs) {
-            self.in_feature_gate = true;
-        }
-        if let Some(asyncness) = &item_fn.sig.asyncness {
-            self.record_production_async(asyncness.span.start().line);
-        }
-        if self.prod_scope.checks_signatures() && !self.in_test_scope {
-            let empty_params = HashSet::new();
-            check_function_signature(
-                self.entry,
-                &item_fn.sig,
-                &empty_params,
-                &self.aliases,
-                self.diagnostics,
-            );
-        }
-        visit::visit_trait_item_fn(self, item_fn);
-        self.in_test_scope = prev_test;
-        self.in_feature_gate = prev_feature;
+        self.visit_fn_like(FnKind::TraitMethod, &item_fn.attrs, &item_fn.sig, |this| {
+            visit::visit_trait_item_fn(this, item_fn);
+        });
     }
 
     fn visit_variant(&mut self, variant: &'ast Variant) {
-        let prev_test = self.in_test_scope;
-        if attrs_have_cfg_test(&variant.attrs) {
-            self.in_test_scope = true;
-        }
-        visit::visit_variant(self, variant);
-        self.in_test_scope = prev_test;
+        self.visit_with_cfg_test(&variant.attrs, |this| visit::visit_variant(this, variant));
     }
 
     fn visit_field(&mut self, field: &'ast Field) {
-        let prev_test = self.in_test_scope;
-        if attrs_have_cfg_test(&field.attrs) {
-            self.in_test_scope = true;
-        }
-        visit::visit_field(self, field);
-        self.in_test_scope = prev_test;
+        self.visit_with_cfg_test(&field.attrs, |this| visit::visit_field(this, field));
     }
 
     fn visit_local(&mut self, local: &'ast Local) {
-        let prev_test = self.in_test_scope;
-        if attrs_have_cfg_test(&local.attrs) {
-            self.in_test_scope = true;
-        }
-        visit::visit_local(self, local);
-        self.in_test_scope = prev_test;
+        self.visit_with_cfg_test(&local.attrs, |this| visit::visit_local(this, local));
     }
 
     fn visit_arm(&mut self, arm: &'ast Arm) {
-        let prev_test = self.in_test_scope;
-        if attrs_have_cfg_test(&arm.attrs) {
-            self.in_test_scope = true;
-        }
-        visit::visit_arm(self, arm);
-        self.in_test_scope = prev_test;
+        self.visit_with_cfg_test(&arm.attrs, |this| visit::visit_arm(this, arm));
     }
 
     fn visit_type_trait_object(&mut self, trait_obj: &'ast TypeTraitObject) {
@@ -618,13 +612,10 @@ impl<'ast> Visit<'ast> for AstVisitor<'_, 'ast> {
     }
 
     fn visit_expr_async(&mut self, expr_async: &'ast ExprAsync) {
-        let prev_test = self.in_test_scope;
-        if attrs_have_cfg_test(&expr_async.attrs) {
-            self.in_test_scope = true;
-        }
-        self.record_production_async(expr_async.async_token.span.start().line);
-        visit::visit_expr_async(self, expr_async);
-        self.in_test_scope = prev_test;
+        self.visit_with_cfg_test(&expr_async.attrs, |this| {
+            this.record_production_async(expr_async.async_token.span.start().line);
+            visit::visit_expr_async(this, expr_async);
+        });
     }
 
     fn visit_item(&mut self, item: &'ast Item) {

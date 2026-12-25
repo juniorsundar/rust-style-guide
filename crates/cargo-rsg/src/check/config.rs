@@ -720,20 +720,29 @@ fn check_clippy_checks(ws: &WorkspaceInfo, diagnostics: &mut Vec<Diagnostic>) {
     }
 }
 
+/// Normalize a workspace-relative path from metadata, returning `None` if it is empty, `.`,
+/// absolute, or escapes the workspace root via `..`.
+pub(crate) fn normalize_workspace_rel_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    let normalized = trimmed.trim_start_matches("./").trim_end_matches('/');
+    if normalized.is_empty() || normalized == "." || Path::new(trimmed).is_absolute() {
+        return None;
+    }
+    let path = PathBuf::from(normalized);
+    if path
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return None;
+    }
+    Some(path)
+}
+
 fn check_allow_dyn_trait(ws: &WorkspaceInfo, diagnostics: &mut Vec<Diagnostic>) {
     let manifest_rel = PathBuf::from("Cargo.toml");
     for (idx, entry) in ws.metadata.allow_dyn_trait.iter().enumerate() {
         let entry_num = idx + 1;
-        let trimmed_path = entry.path.trim();
-        let normalized = trimmed_path.trim_start_matches("./").trim_end_matches('/');
-        let invalid_path = normalized.is_empty()
-            || normalized == "."
-            || Path::new(trimmed_path).is_absolute()
-            || Path::new(normalized)
-                .components()
-                .any(|comp| matches!(comp, std::path::Component::ParentDir));
-
-        if invalid_path {
+        if normalize_workspace_rel_path(&entry.path).is_none() {
             diagnostics.push(Diagnostic {
                 rule: "config.allow-dyn-trait-invalid".to_owned(),
                 severity: Severity::Error,

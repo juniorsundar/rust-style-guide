@@ -3,7 +3,7 @@
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::ext::IdentExt as _;
 use syn::meta::ParseNestedMeta;
-use syn::{Attribute, Ident, Item, Lit, Meta, Path};
+use syn::{Attribute, Ident, ImplItem, Item, Lit, Meta, Path, TraitItem};
 
 /// Maximum nesting depth for `cfg` / `cfg_attr` recursion on untrusted source files.
 const MAX_CFG_DEPTH: usize = 64;
@@ -430,5 +430,25 @@ pub(super) fn item_attrs(item: &Item) -> Option<&[Attribute]> {
         Item::Union(node) => Some(&node.attrs),
         Item::Use(node) => Some(&node.attrs),
         Item::Verbatim(_) | _ => None,
+    }
+}
+
+pub(super) fn impl_item_attrs(item: &ImplItem) -> Option<&[Attribute]> {
+    match item {
+        ImplItem::Const(node) => Some(node.attrs.as_slice()),
+        ImplItem::Fn(node) => Some(node.attrs.as_slice()),
+        ImplItem::Type(node) => Some(node.attrs.as_slice()),
+        ImplItem::Macro(node) => Some(node.attrs.as_slice()),
+        ImplItem::Verbatim(_) | _ => None,
+    }
+}
+
+pub(super) fn trait_item_attrs(item: &TraitItem) -> Option<&[Attribute]> {
+    match item {
+        TraitItem::Const(node) => Some(node.attrs.as_slice()),
+        TraitItem::Fn(node) => Some(node.attrs.as_slice()),
+        TraitItem::Type(node) => Some(node.attrs.as_slice()),
+        TraitItem::Macro(node) => Some(node.attrs.as_slice()),
+        TraitItem::Verbatim(_) | _ => None,
     }
 }

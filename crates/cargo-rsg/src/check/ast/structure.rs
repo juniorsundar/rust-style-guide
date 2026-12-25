@@ -4,7 +4,7 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{File, ImplItem, Item, ItemMacro, TraitItem};
 
-use crate::check::ast::cfg::{attrs_have_cfg_test, item_attrs};
+use crate::check::ast::cfg::{attrs_have_cfg_test, impl_item_attrs, item_attrs, trait_item_attrs};
 use crate::check::source::{SourceFileEntry, TargetRootKind};
 use crate::check::types::{Diagnostic, Severity};
 
@@ -127,14 +127,7 @@ impl<'ast> Visit<'ast> for CfgTestSpanCollector {
     }
 
     fn visit_impl_item(&mut self, item: &'ast ImplItem) {
-        let attrs = match item {
-            ImplItem::Const(node) => Some(node.attrs.as_slice()),
-            ImplItem::Fn(node) => Some(node.attrs.as_slice()),
-            ImplItem::Type(node) => Some(node.attrs.as_slice()),
-            ImplItem::Macro(node) => Some(node.attrs.as_slice()),
-            ImplItem::Verbatim(_) | _ => None,
-        };
-        if attrs.is_some_and(attrs_have_cfg_test) {
+        if impl_item_attrs(item).is_some_and(attrs_have_cfg_test) {
             let span = item.span();
             self.spans.push((span.start().line, span.end().line));
             return;
@@ -143,14 +136,7 @@ impl<'ast> Visit<'ast> for CfgTestSpanCollector {
     }
 
     fn visit_trait_item(&mut self, item: &'ast TraitItem) {
-        let attrs = match item {
-            TraitItem::Const(node) => Some(node.attrs.as_slice()),
-            TraitItem::Fn(node) => Some(node.attrs.as_slice()),
-            TraitItem::Type(node) => Some(node.attrs.as_slice()),
-            TraitItem::Macro(node) => Some(node.attrs.as_slice()),
-            TraitItem::Verbatim(_) | _ => None,
-        };
-        if attrs.is_some_and(attrs_have_cfg_test) {
+        if trait_item_attrs(item).is_some_and(attrs_have_cfg_test) {
             let span = item.span();
             self.spans.push((span.start().line, span.end().line));
             return;

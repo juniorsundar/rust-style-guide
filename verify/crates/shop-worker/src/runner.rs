@@ -8,6 +8,7 @@ use std::task::{Context, Poll, Waker};
 use shop_async::jobs::{JobSummary, boxed_discount_job};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WorkerError {
     Pending,
     OrderFailed(String),

@@ -53,6 +53,7 @@ members = [
     "crates/internal-lib",
     "crates/bin-only",
     "crates/published-lib",
+    "crates/registry-lib",
     "crates/exempt-lib",
 ]
 
@@ -64,6 +65,7 @@ edition = "2024"
 exempt-crates = [{ name = "exempt-lib", reason = "legacy crate" }]
 allow-dyn-trait = [
     { path = "crates/internal-lib/src/bridge.rs", reason = "external plugin boundary" },
+    { path = "./crates/internal-lib/src/plugins/", reason = "plugin directory boundary" },
 ]
 "#,
     );
@@ -94,6 +96,17 @@ allow-dyn-trait = [
 
     write_file(
         root,
+        "crates/registry-lib/Cargo.toml",
+        "[package]\nname = \"registry-lib\"\nversion.workspace = true\nedition.workspace = true\npublish = [\"internal-reg\"]\n",
+    );
+    write_file(
+        root,
+        "crates/registry-lib/src/lib.rs",
+        "pub trait RegistryExt {}\npub fn accept(_x: &dyn RegistryExt) {}\n",
+    );
+
+    write_file(
+        root,
         "crates/exempt-lib/Cargo.toml",
         "[package]\nname = \"exempt-lib\"\nversion.workspace = true\nedition.workspace = true\npublish = false\n",
     );
@@ -113,42 +126,15 @@ fn seed_internal_dyn_crate(root: &Path) {
     write_file(
         root,
         "crates/internal-lib/src/lib.rs",
-        "pub mod allowed;\npub mod bad;\npub mod bridge;\n",
+        "pub mod allowed;\npub mod bad;\npub mod bridge;\npub mod plugins;\n",
     );
+    write_file(root, "crates/internal-lib/src/plugins.rs", "pub mod ext;\n");
     write_file(
         root,
-        "crates/internal-lib/src/allowed.rs",
-        r"use std::error::Error;
-use std::future::Future;
-use std::pin::Pin;
-
-pub trait Service {}
-
-pub type Callback = Box<dyn Fn(u32) -> bool + Send + Sync>;
-pub type MutCallback = Box<dyn std::ops::FnMut()>;
-pub type OnceCallback = Box<dyn core::ops::FnOnce() + Send>;
-
-pub fn err_short() -> Option<Box<dyn Error + Send + Sync + 'static>> { None }
-pub fn err_std() -> Option<Box<dyn std::error::Error>> { None }
-pub fn err_core() -> Option<Box<dyn core::error::Error + Send>> { None }
-pub fn fut_pin() -> Option<Pin<Box<dyn Future<Output = ()> + Send>>> { None }
-pub fn fut_core() -> Option<Pin<Box<dyn core::future::Future<Output = ()>>>> { None }
-
-pub enum Transport {
-    Real,
-    #[cfg(test)]
-    Fake(Box<dyn Service>),
-}
-
-pub fn macro_mention() -> &'static str { stringify!(dyn Service) }
-
-#[cfg(test)]
-mod tests {
-    use super::Service;
-    fn test_only(_svc: &dyn Service) {}
-}
-",
+        "crates/internal-lib/src/plugins/ext.rs",
+        "pub trait PluginExt {}\npub fn load(_p: Box<dyn PluginExt>) {}\n",
     );
+    seed_internal_dyn_allowed_rs(root);
     write_file(
         root,
         "crates/internal-lib/src/bad.rs",
@@ -169,6 +155,13 @@ where
     T: AsRef<dyn Service>,
 {
 }
+
+pub mod local_shadow {
+    pub trait Error {}
+    pub trait Future {}
+    pub fn local_err(_e: &dyn Error) {}
+    pub fn local_fut(_f: &dyn Future) {}
+}
 ",
     );
     write_file(
@@ -180,6 +173,79 @@ where
         root,
         "crates/internal-lib/tests/integration/main.rs",
         "trait TestSvc {}\n#[test]\nfn test_tree_allows_dyn() { let _: Option<&dyn TestSvc> = None; }\n",
+    );
+}
+
+fn seed_internal_dyn_allowed_rs(root: &Path) {
+    write_file(
+        root,
+        "crates/internal-lib/src/allowed.rs",
+        r"use std::error::Error;
+use std::future::Future;
+use std::pin::Pin;
+
+pub trait Service {}
+pub trait HasCallback {
+    type Callback;
+    #[cfg(test)]
+    fn test_trait_item(&self, _svc: &dyn Service);
+}
+
+pub struct Holder {
+    #[cfg(test)]
+    pub fake: Option<Box<dyn Service>>,
+}
+
+impl HasCallback for Holder {
+    type Callback = Box<dyn Fn(u32) + Send>;
+
+    #[cfg(test)]
+    fn test_trait_item(&self, _svc: &dyn Service) {}
+}
+
+impl Holder {
+    #[cfg(test)]
+    pub const TEST_ONLY: Option<&'static dyn Service> = None;
+}
+
+pub type Callback = Box<dyn Fn(u32) -> bool + Send + Sync>;
+pub type MutCallback = Box<dyn std::ops::FnMut()>;
+pub type OnceCallback = Box<dyn core::ops::FnOnce() + Send>;
+
+pub fn err_short() -> Option<Box<dyn Error + Send + Sync + 'static>> { None }
+pub fn err_std() -> Option<Box<dyn std::error::Error>> { None }
+pub fn err_core() -> Option<Box<dyn core::error::Error + Send>> { None }
+pub fn fut_pin() -> Option<Pin<Box<dyn Future<Output = ()> + Send>>> { None }
+pub fn fut_core() -> Option<Pin<Box<dyn core::future::Future<Output = ()>>>> { None }
+
+pub enum Transport {
+    Real,
+    #[cfg(test)]
+    Fake(Box<dyn Service>),
+}
+
+pub fn cfg_test_stmt_and_arm(flag: bool) {
+    #[cfg(test)]
+    let _local: Option<&dyn Service> = None;
+    match flag {
+        true => {}
+        #[cfg(test)]
+        false => {
+            let _arm: Option<&dyn Service> = None;
+        }
+        #[cfg(not(test))]
+        false => {}
+    }
+}
+
+pub fn macro_mention() -> &'static str { stringify!(dyn Service) }
+
+#[cfg(test)]
+mod tests {
+    use super::Service;
+    fn test_only(_svc: &dyn Service) {}
+}
+",
     );
 }
 
@@ -206,7 +272,7 @@ fn no_dyn_trait_enforces_scope_builtin_exceptions_bypasses_and_audited_metadata(
         .collect();
     assert_eq!(
         bad_lines,
-        vec![5, 6, 7, 8, 9, 10, 11, 12, 15],
+        vec![5, 6, 7, 8, 9, 10, 11, 12, 15, 22, 23],
         "expected every dyn violation in bad.rs to be reported, got:\n{json}"
     );
 
@@ -232,19 +298,23 @@ fn no_dyn_trait_enforces_scope_builtin_exceptions_bypasses_and_audited_metadata(
     let allow_entries = json["allow_dyn_trait"]
         .as_array()
         .expect("allow_dyn_trait present in JSON");
-    assert_eq!(allow_entries.len(), 1);
+    assert_eq!(allow_entries.len(), 2);
     assert_eq!(
         allow_entries[0]["path"],
+        "./crates/internal-lib/src/plugins/"
+    );
+    assert_eq!(
+        allow_entries[1]["path"],
         "crates/internal-lib/src/bridge.rs"
     );
-    assert_eq!(allow_entries[0]["reason"], "external plugin boundary");
+    assert_eq!(allow_entries[1]["reason"], "external plugin boundary");
 
     let human = run_rsg(tmp.path(), &["check", "--quick", "--fail-fast"]);
     let human_stdout = String::from_utf8_lossy(&human.stdout);
     assert!(
-        human_stdout.contains("allow-dyn-trait exceptions (1):")
+        human_stdout.contains("allow-dyn-trait exceptions (2):")
             && human_stdout.contains("crates/internal-lib/src/bridge.rs: external plugin boundary"),
-        "expected human report to print allow-dyn-trait entry:\n{human_stdout}"
+        "expected human report to print allow-dyn-trait entries:\n{human_stdout}"
     );
 }
 

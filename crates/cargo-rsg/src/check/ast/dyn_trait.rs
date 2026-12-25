@@ -6,6 +6,7 @@ use syn::spanned::Spanned;
 use syn::{TypeParamBound, TypeTraitObject};
 
 use crate::check::ast::aliases::AliasStack;
+use crate::check::config::normalize_workspace_rel_path;
 use crate::check::source::SourceFileEntry;
 use crate::check::types::{Diagnostic, Severity};
 
@@ -17,24 +18,10 @@ pub(super) enum TypeAliasContext {
 }
 
 /// Normalize workspace-relative `allow-dyn-trait` paths from metadata.
-pub(super) fn normalize_allowed_dyn_paths(raw_paths: impl Iterator<Item = String>) -> Vec<PathBuf> {
-    raw_paths
-        .filter_map(|raw| {
-            let trimmed = raw.trim();
-            let normalized = trimmed.trim_start_matches("./").trim_end_matches('/');
-            if normalized.is_empty() || normalized == "." || Path::new(trimmed).is_absolute() {
-                return None;
-            }
-            let path = PathBuf::from(normalized);
-            if path
-                .components()
-                .any(|comp| matches!(comp, std::path::Component::ParentDir))
-            {
-                return None;
-            }
-            Some(path)
-        })
-        .collect()
+pub(super) fn normalize_allowed_dyn_paths<'a>(
+    raw_paths: impl Iterator<Item = &'a str>,
+) -> Vec<PathBuf> {
+    raw_paths.filter_map(normalize_workspace_rel_path).collect()
 }
 
 /// True when `rel_path` is covered by an audited `allow-dyn-trait` metadata entry.
@@ -81,13 +68,13 @@ fn is_allowed_dyn_trait(
     for bound in &trait_obj.bounds {
         if let TypeParamBound::Trait(trait_bound) = bound {
             let resolved = aliases.resolve_path(&trait_bound.path);
-            let segs: Vec<&str> = resolved.iter().map(String::as_str).collect();
-            if is_auto_trait_path(&segs) {
+            let segments: Vec<&str> = resolved.iter().map(String::as_str).collect();
+            if is_auto_trait_path(&segments) {
                 continue;
             }
-            if is_std_error_path(&segs)
-                || is_std_future_path(&segs)
-                || (alias_ctx == TypeAliasContext::Inside && is_std_fn_trait_path(&segs))
+            if is_std_error_path(&segments)
+                || is_std_future_path(&segments)
+                || (alias_ctx == TypeAliasContext::Inside && is_std_fn_trait_path(&segments))
             {
                 has_allowed_principal = true;
             } else {
@@ -106,9 +93,9 @@ fn is_allowed_dyn_trait(
     has_allowed_principal
 }
 
-fn is_auto_trait_path(segs: &[&str]) -> bool {
+fn is_auto_trait_path(segments: &[&str]) -> bool {
     matches!(
-        segs,
+        segments,
         ["Send" | "Sync" | "Unpin" | "UnwindSafe" | "RefUnwindSafe"]
             | ["marker", "Send" | "Sync" | "Unpin"]
             | ["std" | "core", "marker", "Send" | "Sync" | "Unpin"]
@@ -117,23 +104,23 @@ fn is_auto_trait_path(segs: &[&str]) -> bool {
     )
 }
 
-fn is_std_error_path(segs: &[&str]) -> bool {
+fn is_std_error_path(segments: &[&str]) -> bool {
     matches!(
-        segs,
+        segments,
         ["Error"] | ["error", "Error"] | ["std" | "core", "error", "Error"]
     )
 }
 
-fn is_std_future_path(segs: &[&str]) -> bool {
+fn is_std_future_path(segments: &[&str]) -> bool {
     matches!(
-        segs,
+        segments,
         ["Future"] | ["future", "Future"] | ["std" | "core", "future", "Future"]
     )
 }
 
-fn is_std_fn_trait_path(segs: &[&str]) -> bool {
+fn is_std_fn_trait_path(segments: &[&str]) -> bool {
     matches!(
-        segs,
+        segments,
         ["Fn" | "FnMut" | "FnOnce"]
             | ["ops", "Fn" | "FnMut" | "FnOnce"]
             | ["std" | "core", "ops", "Fn" | "FnMut" | "FnOnce"]

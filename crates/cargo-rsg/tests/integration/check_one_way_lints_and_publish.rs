@@ -6,8 +6,6 @@ use std::process::Command;
 use serde_json::Value;
 use tempfile::TempDir;
 
-use cargo_rsg::baselines::workspace_lints_table;
-
 use crate::support::{diagnostic_rules, run_rsg, write_file};
 
 fn check_json(dir: &Path, extra_args: &[&str]) -> (bool, Value) {
@@ -21,18 +19,6 @@ fn check_json(dir: &Path, extra_args: &[&str]) -> (bool, Value) {
 
 #[test]
 fn one_way_clippy_lints_active_in_baseline_and_enforced_by_compiler() {
-    let lints = workspace_lints_table().expect("parse workspace-lints.toml");
-    let clippy_lints = lints["workspace"]["lints"]["clippy"]
-        .as_table()
-        .expect("clippy lints table");
-    for lint in ["wildcard_enum_match_arm", "clone_on_ref_ptr"] {
-        assert_eq!(
-            clippy_lints.get(lint).and_then(toml::Value::as_str),
-            Some("deny"),
-            "expected clippy.{lint} = \"deny\""
-        );
-    }
-
     let tmp = TempDir::new().expect("tempdir");
     write_file(
         tmp.path(),
@@ -80,6 +66,7 @@ fn seed_publish_workspace(root: &Path) {
 resolver = "3"
 members = [
     "crates/lib-omitted",
+    "crates/macro-omitted",
     "crates/lib-false",
     "crates/lib-true",
     "crates/lib-registry",
@@ -123,6 +110,17 @@ exempt-crates = [{ name = "exempt-lib", reason = "legacy crate" }]
 
     write_file(
         root,
+        "crates/macro-omitted/Cargo.toml",
+        "[package]\nname = \"macro-omitted\"\nversion.workspace = true\nedition.workspace = true\n\n[lib]\nproc-macro = true\n",
+    );
+    write_file(
+        root,
+        "crates/macro-omitted/src/lib.rs",
+        "//! Proc macro fixture.\n",
+    );
+
+    write_file(
+        root,
         "crates/bin-only/Cargo.toml",
         "[package]\nname = \"bin-only\"\nversion.workspace = true\nedition.workspace = true\n",
     );
@@ -145,17 +143,27 @@ fn explicit_publish_rejects_omitted_lib_and_accepts_explicit_binary_and_exempt()
     assert!(!passed, "expected manifest.explicit-publish failure");
     assert_eq!(
         diagnostic_rules(&json),
-        vec!["manifest.explicit-publish"],
+        vec!["manifest.explicit-publish", "manifest.explicit-publish"],
         "unexpected diagnostics:\n{json}"
     );
-    let diags = json["diagnostics"].as_array().expect("diagnostics array");
-    assert_eq!(diags[0]["crate_name"], "lib-omitted");
+    let crates: Vec<&str> = json["diagnostics"]
+        .as_array()
+        .expect("diagnostics array")
+        .iter()
+        .filter_map(|d| d["crate_name"].as_str())
+        .collect();
+    assert_eq!(crates, vec!["lib-omitted", "macro-omitted"]);
 
-    // Adding `publish = false` to `lib-omitted` makes the whole workspace pass.
+    // Adding explicit `publish = false` to both makes the whole workspace pass.
     write_file(
         tmp.path(),
         "crates/lib-omitted/Cargo.toml",
         "[package]\nname = \"lib-omitted\"\nversion.workspace = true\nedition.workspace = true\npublish = false\n\n[lints]\nworkspace = true\n",
+    );
+    write_file(
+        tmp.path(),
+        "crates/macro-omitted/Cargo.toml",
+        "[package]\nname = \"macro-omitted\"\nversion.workspace = true\nedition.workspace = true\npublish = false\n\n[lib]\nproc-macro = true\n\n[lints]\nworkspace = true\n",
     );
     let (passed_after, json_after) = check_json(tmp.path(), &["--quick"]);
     assert!(

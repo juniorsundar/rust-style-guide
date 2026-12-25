@@ -49,22 +49,26 @@ fn cli_direct_and_cargo_subcommand_version_and_help() {
     }
 }
 
+const REQUIRED_CLIPPY_DENY_LINTS: &[&str] = &[
+    "unwrap_used",
+    "panic",
+    "unused_result_ok",
+    "string_slice",
+    "mem_forget",
+    "wildcard_enum_match_arm",
+    "clone_on_ref_ptr",
+    "allow_attributes",
+    "allow_attributes_without_reason",
+    "ignore_without_reason",
+];
+
 #[test]
 fn embedded_baselines_parse_and_match_spec() {
     let lints = workspace_lints_table().expect("parse workspace-lints.toml");
     let clippy_lints = lints["workspace"]["lints"]["clippy"]
         .as_table()
         .expect("clippy lints table");
-    for required_deny in [
-        "unwrap_used",
-        "panic",
-        "unused_result_ok",
-        "string_slice",
-        "mem_forget",
-        "allow_attributes",
-        "allow_attributes_without_reason",
-        "ignore_without_reason",
-    ] {
+    for &required_deny in REQUIRED_CLIPPY_DENY_LINTS {
         assert_eq!(
             clippy_lints
                 .get(required_deny)

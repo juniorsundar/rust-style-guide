@@ -118,11 +118,19 @@ fn collect_item_aliases<'ast>(item: &'ast Item, scope: &mut AliasScope<'ast>) {
             let mut prefix = Vec::new();
             collect_use_tree(&item_use.tree, &mut prefix, &mut scope.use_aliases);
         }
-    } else if let Item::Type(item_type) = item
-        && !attrs_have_cfg_test(&item_type.attrs)
+    } else if let Item::Type(item_type) = item {
+        if !attrs_have_cfg_test(&item_type.attrs) {
+            let name = item_type.ident.unraw().to_string();
+            scope.type_aliases.insert(name, &item_type.ty);
+        }
+    } else if let Item::Trait(item_trait) = item
+        && !attrs_have_cfg_test(&item_trait.attrs)
     {
-        let name = item_type.ident.unraw().to_string();
-        scope.type_aliases.insert(name, &item_type.ty);
+        // Local trait definitions shadow std/core names like `Error` or `Future`.
+        let name = item_trait.ident.unraw().to_string();
+        scope
+            .use_aliases
+            .insert(name.clone(), vec!["self".to_owned(), name]);
     }
 }
 

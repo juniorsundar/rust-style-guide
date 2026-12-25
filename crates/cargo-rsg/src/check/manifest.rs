@@ -178,11 +178,11 @@ fn check_explicit_publish(
         let has_explicit_publish = parsed
             .get("package")
             .and_then(toml::Value::as_table)
-            .and_then(|pkg| pkg.get("publish"))
+            .and_then(|package| package.get("publish"))
             .is_some_and(|val| match val {
                 toml::Value::Boolean(_) | toml::Value::Array(_) => true,
-                toml::Value::Table(tbl) => {
-                    tbl.get("workspace").and_then(toml::Value::as_bool) == Some(true)
+                toml::Value::Table(table) => {
+                    table.get("workspace").and_then(toml::Value::as_bool) == Some(true)
                 }
                 toml::Value::String(_)
                 | toml::Value::Integer(_)

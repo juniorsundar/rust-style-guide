@@ -1,6 +1,5 @@
 //! Orchestration engine for `cargo rsg check`.
 
-use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::check::ast::{audit_exempt_suppressions, check_ast_and_audit};
@@ -220,25 +219,27 @@ fn run_audit_stage(
     let exempt_sources = collect_exempt_sources(ws)?;
     audit_exempt_suppressions(&exempt_sources, suppressions)?;
 
-    let mut detail = if exempt_count == 0 {
+    let allow_dyn_suffix = if allow_dyn_count > 0 {
+        format!(", {allow_dyn_count} allow-dyn-trait exception(s)")
+    } else {
+        String::new()
+    };
+
+    let detail = if exempt_count == 0 {
         format!(
-            "{} production, {} test suppressions, 0 exempt crate(s)",
+            "{} production, {} test suppressions, 0 exempt crate(s){allow_dyn_suffix}",
             suppressions.production.len(),
             suppressions.test.len(),
         )
     } else {
         format!(
-            "{} active production, {} active test, {} exempt production, {} exempt test suppressions, {exempt_count} exempt crate(s)",
+            "{} active production, {} active test, {} exempt production, {} exempt test suppressions, {exempt_count} exempt crate(s){allow_dyn_suffix}",
             suppressions.production.len(),
             suppressions.test.len(),
             suppressions.exempt_production.len(),
             suppressions.exempt_test.len(),
         )
     };
-    if allow_dyn_count > 0 {
-        // Writing to an in-memory `String` is infallible.
-        let _ = write!(detail, ", {allow_dyn_count} allow-dyn-trait exception(s)");
-    }
 
     Ok(StageResult {
         stage: if options.ci { 7 } else { 6 },
