@@ -375,3 +375,84 @@ fn stage_6_audits_exempt_suppressions_separately_with_zero_stage_1_errors() {
     ));
     assert!(human_stdout.contains("exempt production:") && human_stdout.contains("exempt test:"));
 }
+
+/// `app` depends on `base`, and `legacy` stays exempt so that Clippy keeps running with `--no-deps`.
+/// `base` inherits the workspace lints from the start, so lifting its exemption changes no build input.
+fn create_dependency_with_finding(dir: &TempDir, clippy_checks: &str, finding_cfg: &str) {
+    write_file(
+        dir.path(),
+        "Cargo.toml",
+        &format!(
+            "[workspace]\nmembers = [\"crates/app\", \"crates/base\", \"crates/legacy\"]\nresolver = \"3\"\n\n[workspace.lints.rust]\nunsafe_code = \"deny\"\n\n[workspace.metadata.rust-style-guide]\nclippy-checks = [{clippy_checks}]\n"
+        ),
+    );
+    write_file(
+        dir.path(),
+        "crates/app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[features]\nextra = [\"base/extra\"]\n\n[dependencies]\nbase = { path = \"../base\" }\n",
+    );
+    write_file(
+        dir.path(),
+        "crates/app/src/lib.rs",
+        "//! App crate.\n\n/// Reads from the base crate.\npub fn read_value() -> u32 {\n    base::value()\n}\n",
+    );
+    write_file(
+        dir.path(),
+        "crates/base/Cargo.toml",
+        "[package]\nname = \"base\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[features]\nextra = []\n\n[lints]\nworkspace = true\n",
+    );
+    write_file(
+        dir.path(),
+        "crates/base/src/lib.rs",
+        &format!(
+            "//! Base crate.\n\n/// Returns a constant.\npub fn value() -> u32 {{\n    7\n}}\n\n/// Compares a flag needlessly.\n#[cfg({finding_cfg})]\npub fn noisy(flag: bool) -> bool {{\n    flag == true\n}}\n"
+        ),
+    );
+    write_file(
+        dir.path(),
+        "crates/legacy/Cargo.toml",
+        "[package]\nname = \"legacy\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+    );
+    write_file(
+        dir.path(),
+        "crates/legacy/src/lib.rs",
+        "//! Legacy crate.\n",
+    );
+    assert!(run_rsg(dir.path(), &["init", "--ratchet"]).status.success());
+    unexempt_crate(dir.path(), "app");
+    assert!(run_rsg(dir.path(), &["sync"]).status.success());
+}
+
+#[test]
+fn lifting_an_exemption_lints_a_crate_that_was_already_built_as_a_dependency() {
+    let dir = TempDir::new().expect("tempdir");
+    // Only the library's normal build has the finding, which is the build `app` already uses.
+    create_dependency_with_finding(&dir, "", "not(test)");
+    let (passed, report) = run_check_json(dir.path(), &["--quick"]);
+    assert!(passed, "{report}");
+
+    unexempt_crate(dir.path(), "base");
+    assert!(run_rsg(dir.path(), &["sync"]).status.success());
+    let (passed, report) = run_check_json(dir.path(), &["--quick"]);
+    assert!(!passed, "{report}");
+    assert!(has_diagnostic_rule(&report, "pipeline.clippy"), "{report}");
+}
+
+#[test]
+fn a_clippy_check_lints_a_crate_that_an_earlier_one_built_as_a_dependency() {
+    let dir = TempDir::new().expect("tempdir");
+    create_dependency_with_finding(
+        &dir,
+        "{ package = \"app\", features = [\"extra\"], all-targets = false }, { package = \"base\", features = [\"extra\"], all-targets = false }",
+        "feature = \"extra\"",
+    );
+    unexempt_crate(dir.path(), "base");
+    assert!(run_rsg(dir.path(), &["sync"]).status.success());
+
+    let (passed, report) = run_check_json(dir.path(), &[]);
+    assert!(!passed, "{report}");
+    assert!(
+        has_diagnostic_rule(&report, "pipeline.clippy-checks"),
+        "{report}"
+    );
+}

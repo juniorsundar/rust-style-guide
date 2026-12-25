@@ -90,7 +90,8 @@ pub(crate) fn run_clippy_stage(
     if options.ci {
         clippy_args.push("--locked");
     }
-    clippy_args.extend(["--", "-D", "warnings"]);
+    let lint_args = clippy_lint_args(ws, None);
+    clippy_args.extend(lint_args.iter().map(String::as_str));
 
     match run_tool(&ws.workspace_root, "cargo", &clippy_args, &[]) {
         ToolOutcome::Passed => {}
@@ -163,7 +164,8 @@ fn run_profile_feature_matrix_checks(
             if locked {
                 clippy_args.push("--locked");
             }
-            clippy_args.extend(["--", "-D", "warnings"]);
+            let lint_args = clippy_lint_args(ws, Some(&member.name));
+            clippy_args.extend(lint_args.iter().map(String::as_str));
 
             match run_tool(&ws.workspace_root, "cargo", &clippy_args, &[]) {
                 ToolOutcome::Passed => {}
@@ -493,9 +495,31 @@ fn build_declarative_clippy_args(
     if locked {
         args.push("--locked".to_owned());
     }
-    args.extend(["--".to_owned(), "-D".to_owned(), "warnings".to_owned()]);
+    args.extend(clippy_lint_args(ws, entry.package.as_deref()));
 
     Some((args, label))
+}
+
+/// The arguments after `--` for a Clippy run on `package`, or on every crate that is not exempt.
+///
+/// With `--no-deps`, Clippy builds dependencies without linting them. Cargo does not track which
+/// packages were selected, so it would reuse such a build when a later run selects that package.
+/// It does track these arguments, so the unused `cfg` that names the selection forces a new build.
+fn clippy_lint_args(ws: &WorkspaceInfo, package: Option<&str>) -> Vec<String> {
+    let mut args = vec!["--".to_owned(), "-D".to_owned(), "warnings".to_owned()];
+    if has_exempt_members(ws) {
+        let selected: Vec<String> = ws
+            .members
+            .iter()
+            .filter(|member| package.map_or(!member.is_exempt, |name| member.name == name))
+            .map(|member| format!("\"{}\"", member.name))
+            .collect();
+        args.extend([
+            "--check-cfg".to_owned(),
+            format!("cfg(rsg_selected, values({}))", selected.join(", ")),
+        ]);
+    }
+    args
 }
 
 fn has_exempt_members(ws: &WorkspaceInfo) -> bool {

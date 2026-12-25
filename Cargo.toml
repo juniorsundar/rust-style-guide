@@ -4,14 +4,14 @@ members = ["crates/cargo-rsg"]
 exclude = ["verify"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/juniorsundar/rust-style-guide"
 rust-version = "1.100.1"
 
 [workspace.metadata.rust-style-guide]
-version = "0.2.0"
+version = "0.2.1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
