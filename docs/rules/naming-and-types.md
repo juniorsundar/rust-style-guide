@@ -85,7 +85,7 @@ Choose the dispatch mechanism by who can add implementations.
 - Use generics (`impl Trait` or `<T: Trait>`) on small hot-path helpers or when callers need zero-cost specialization.
 - Use trait objects (`&dyn Trait` or `Box<dyn Trait>`) in publishable libraries whose users add their own implementations.
 
-In a binary or a `publish = false` crate, production code **MUST NOT** use `dyn Trait`, apart from `dyn Error`, `dyn Future`, and `dyn Fn*` behind a `type` alias (enforced in [Deterministic guardrails](../guardrails.md#one-sanctioned-way)).
+In a binary or a `publish = false` crate, production code **MUST NOT** use `dyn Trait`, apart from `dyn Error`, `dyn Future`, and `dyn Fn*` behind a `type` alias (enforced in [Deterministic guardrails](../guardrails.md#restricted-types-and-parameters)).
 
 A dispatch arm **MUST** only delegate. Each arm makes one call, and the type's own method does the work.
 
@@ -141,7 +141,7 @@ You **MUST** name every variant when you `match` on an enum. `_` and catch-all b
 
 ## Parameters
 
-You **MUST NOT** give a function a `bool` parameter alongside another parameter (enforced in [Deterministic guardrails](../guardrails.md#one-sanctioned-way)). A call such as `export(&report, true)` does not say what `true` means. Use a two-variant enum or an options struct.
+You **MUST NOT** give a function a `bool` parameter alongside another parameter (enforced in [Deterministic guardrails](../guardrails.md#restricted-types-and-parameters)). A call such as `export(&report, true)` does not say what `true` means. Use a two-variant enum or an options struct.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

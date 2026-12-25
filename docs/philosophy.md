@@ -49,7 +49,7 @@ Do not restate guarantees that `rustc` already enforces by default. Memory safet
 
 Model invariants in types first, return `Result` for all fallible or external paths, and keep `.unwrap()`, `panic!()`, `todo!()`, `unimplemented!()`, and `unreachable!()` banned in production. Targeted `assert!`, `debug_assert!`, and `.expect("invariant")` remain permitted for internal programming bugs only. Per-function assertion quotas are left to specialized Domain Profiles.
 
-### Structural bans over numeric caps
+### Structural bans and numeric limits
 
 Prefer hard structural bans (no unbounded channels, no untimed I/O or retries, no recursion over untrusted input) over "do only up to N" ceilings that invite arbitrary constants or contorted code written just to pass a threshold. Numeric runtime limits must be domain-derived, and unavoidable size heuristics act as refactoring signals.
 

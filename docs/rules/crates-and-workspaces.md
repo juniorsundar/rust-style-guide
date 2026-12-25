@@ -87,7 +87,7 @@ edition = "2024"
 publish = false
 ```
 
-## When to declare `clippy-checks`
+## `clippy-checks` entries
 
 The default Clippy pass builds the workspace with every member's features unified, so it can pass while a narrower build is broken. You **SHOULD** declare a [`clippy-checks`](../adoption.md#extra-clippy-passes) entry for each such build that you ship or that users can select.
 

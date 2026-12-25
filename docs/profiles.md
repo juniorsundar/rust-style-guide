@@ -51,7 +51,7 @@ Use `library` for shared internal libraries and published crates.
 
 Use `async` for crates that define or drive `async` tasks, networked services, or async I/O.
 
-#### `async` is required for async code
+#### Crates that need `async`
 
 A non-exempt crate whose production code contains an `async fn` or an `async` block must declare `async`. `cargo rsg check` reports `profile.async-required` otherwise, and there is no flag to opt out.
 

@@ -4,7 +4,7 @@ Back to [README](../README.md) · [Agent contract](../agent-contract.md) · [Phi
 
 This page lists every Deterministic Guardrail in the Universal Core. When a check fails, `cargo rsg check` exits non-zero, both locally and in CI. The checks are tested on code they should accept and code they should reject. See [Domain profiles](profiles.md) for the checks that profiles add, and [Adoption](adoption.md) for installation and CI setup.
 
-## Which code the rules see
+## Scope
 
 `cargo-rsg` reads every `.rs` file under `src/`, `tests/`, `benches/`, and `examples/` of each non-exempt crate. It also follows `mod` declarations, including `#[path]`, from every library, proc-macro, binary, test, benchmark, and example target, so files in other directories are checked too. Build scripts are not checked. Directory names are checked only inside those four directories.
 
@@ -15,7 +15,7 @@ Many rules apply to production code only. Which code that is depends on the Carg
 - Inside a production file, `#[cfg(test)]` items and `#[test]` functions are test code. A predicate counts as test-only when it cannot be true without `test`, so `cfg(any(test, feature = "x"))` is production code.
 - A file that no target reaches is production code under `src/` and test code under `tests/`, `benches/`, or `examples/`.
 
-## Two-tier lint semantics
+## Lint levels
 
 The Universal Core keeps two lint levels in `[workspace.lints]`.
 
@@ -138,7 +138,7 @@ All other options stay at `rustfmt` Edition defaults (100-column width, 4-space 
 
 ### Source layout
 
-| Rule | What it rejects |
+| Rule | Rejects |
 | --- | --- |
 | `source.grab-bag-name` | Files and directories named `utils`, `common`, `misc`, `helpers`, `shared`, `data`, `info`, `obj`, `item`, `val`, `temp`, or `foo`. |
 | `source.ticket-numbered-name` | Ticket-numbered names such as `fix_1423.rs`, `issue-12`, or `1423.rs`. |
@@ -150,7 +150,7 @@ All other options stay at `rustfmt` Edition defaults (100-column width, 4-space 
 
 ### Manifests
 
-| Rule | What it rejects |
+| Rule | Rejects |
 | --- | --- |
 | `manifest.explicit-publish` | A crate with a library target (including proc-macro) that does not set `publish`. Set `publish = false` or `publish = true`. A registry list and `publish.workspace = true` also count. |
 | `manifest.default-features-enabled` | A runtime dependency that keeps default features on when its `default` feature is not empty. Dev-dependencies, build-dependencies, and names listed in `allow-default-features` are exempt. |
@@ -161,7 +161,7 @@ A dependency inherited from `[workspace.dependencies]` is reported once, at the 
 
 ### Suppressions and ignored tests
 
-| Rule | What it rejects |
+| Rule | Rejects |
 | --- | --- |
 | `ast.crate-root-suppression` | Any `#![allow(...)]` or `#![expect(...)]` at a crate root, apart from the [test-root exception for `disallowed_methods`](profiles.md#blocking-calls-in-tests). |
 | `ast.lint-group-suppression` | Suppressing `warnings`, `clippy::all`, `clippy::pedantic`, or `clippy::restriction` anywhere, tests included. |
@@ -171,11 +171,11 @@ Suppressions and `ignore` are found inside `cfg_attr` too, including nested `cfg
 
 An ignored test passes when a `#[cfg(...)]` naming a Cargo feature covers the test or an enclosing module in the same file. It also passes when `allow-ignored-tests` lists it by function name (`name`). The entry may add the inline modules that contain the test (`tests::name`), the package name (`my-crate::name`), or both. A conditional ignore such as `#[cfg_attr(not(feature = "slow"), ignore = "slow")]` needs no entry, provided Cargo features alone decide it and some choice of features runs the test. All conditional ignores on one test are judged together. Platform conditions need an entry. So does a condition too large to decide, such as one that names more than 64 features.
 
-### One sanctioned way
+### Restricted types and parameters
 
 These four rules apply to production code.
 
-| Rule | What it rejects | Use instead |
+| Rule | Rejects | Use instead |
 | --- | --- | --- |
 | `ast.no-dyn-trait` | `dyn Trait` in a crate with `publish = false` or no library target | A closed enum |
 | `ast.no-string-error` | `Result<_, String>` anywhere in a return type | A typed error enum |
@@ -203,7 +203,7 @@ allow-dyn-trait = [
 
 These three rules apply to production code.
 
-| Rule | What it rejects |
+| Rule | Rejects |
 | --- | --- |
 | `ast.undocumented-discard` | A discard with no comment saying why. |
 | `ast.no-ok-discard` | A discarded value with `.ok()`, or a path ending in `::ok` such as `Result::ok`, anywhere in it, closures included. A comment does not excuse it, because `.ok()` hides that an error was dropped. |
@@ -242,15 +242,15 @@ The rules do not catch the following.
 
 ### Domain Profiles
 
-| Rule | What it rejects |
+| Rule | Rejects |
 | --- | --- |
-| `profile.async-required` | Production code with an `async fn` or `async` block in a crate without the `async` profile. See [Domain profiles](profiles.md#async-is-required-for-async-code). |
+| `profile.async-required` | Production code with an `async fn` or `async` block in a crate without the `async` profile. See [Domain profiles](profiles.md#crates-that-need-async). |
 | `profile.block-missing`, `profile.block-drift`, `profile.block-stale` | A crate-root `rsg:profile` block that is absent, edited, or left over. |
 | `profile.clippy-missing`, `profile.clippy-drift`, `profile.clippy-stale` | A crate-local `clippy.toml` for `async` that is absent, edited, or left over. |
 
 ### Config integrity
 
-| Rule | What it rejects |
+| Rule | Rejects |
 | --- | --- |
 | `config.version-missing`, `config.version-mismatch` | A missing version pin, or one that differs from the installed `cargo-rsg`. |
 | `config.workflow-tag-mismatch` | A reusable workflow tag that differs from the installed version. |

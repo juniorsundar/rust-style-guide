@@ -45,7 +45,7 @@ pub type Result<T> = std::result::Result<T, OrderError>;
 
 When defining a custom `Result<T>` alias, keep `std::result::Result<T, E>` explicit whenever a function returns a different error type so readers can see the actual type.
 
-You **MUST NOT** return `Result<_, String>` from production code (enforced in [Deterministic guardrails](../guardrails.md#one-sanctioned-way)). A `String` cannot be matched on, and it hides what can fail.
+You **MUST NOT** return `Result<_, String>` from production code (enforced in [Deterministic guardrails](../guardrails.md#restricted-types-and-parameters)). A `String` cannot be matched on, and it hides what can fail.
 
 Where a user-facing boundary hides an underlying parser error on purpose, keep `.map_err(|_| ...)` with a reasoned `#[expect(clippy::map_err_ignore, reason = "...")]`. Naming the binding (`.map_err(|_error| ...)`) avoids the lint but still drops the underlying error, so it is not an alternative.
 

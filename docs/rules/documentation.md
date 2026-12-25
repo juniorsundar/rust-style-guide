@@ -2,7 +2,7 @@
 
 Back to [README](../../README.md) · [Agent contract](../../agent-contract.md) · [Philosophy](../philosophy.md) · [Deterministic guardrails](../guardrails.md) · [Domain profiles](../profiles.md) · [Adoption](../adoption.md)
 
-## Code as source of truth
+## Comment policy
 
 Treat every comment and doc block as code you have to maintain. Each change or bug fix can make nearby prose wrong, and stale prose misleads readers faster than missing prose.
 

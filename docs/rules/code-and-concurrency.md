@@ -74,7 +74,7 @@ send_metric(snapshot).await;
 
 You **SHOULD** prefer channels (message passing) over shared locks for coordinating independent threads or tasks.
 
-A crate with an `async fn` or `async` block in production code **MUST** declare the `async` profile in [Domain profiles](../profiles.md#async-is-required-for-async-code), which covers blocking-call bans, cancellation safety, bounded async channels, and task lifetime management.
+A crate with an `async fn` or `async` block in production code **MUST** declare the `async` profile in [Domain profiles](../profiles.md#crates-that-need-async), which covers blocking-call bans, cancellation safety, bounded async channels, and task lifetime management.
 
 ## Unsafe code and FFI
 

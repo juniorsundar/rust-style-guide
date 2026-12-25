@@ -112,7 +112,7 @@ Configure `cargo-rsg` in `Cargo.toml` metadata. It has no config file of its own
 | `generated-paths` | Workspace-relative paths of checked-in generated code. |
 | `allow-default-features` | Dependency names that may keep default features on. |
 | `allow-ignored-tests` | Test names that may carry `#[ignore]`. |
-| `allow-dyn-trait` | `{ path, reason }` entries exempt from [`ast.no-dyn-trait`](guardrails.md#one-sanctioned-way). |
+| `allow-dyn-trait` | `{ path, reason }` entries exempt from [`ast.no-dyn-trait`](guardrails.md#restricted-types-and-parameters). |
 | `clippy.disallowed-methods`, `clippy.disallowed-names` | Project bans added to every generated `clippy.toml`. |
 | `clippy-checks` | [Extra Clippy passes](#extra-clippy-passes). |
 | `profiles` (package) | Domain Profiles for that package, such as `["library"]`. |
@@ -138,7 +138,7 @@ Run `cargo rsg sync` after changing the `clippy` table or `profiles`, because bo
 
 ### Extra Clippy passes
 
-The default Clippy pass builds the whole workspace with Cargo's unified features. Declare `clippy-checks` for the builds it misses. The [crates Judgment Rules](rules/crates-and-workspaces.md#when-to-declare-clippy-checks) say when.
+The default Clippy pass builds the whole workspace with Cargo's unified features. Declare `clippy-checks` for the builds it misses. The [crates Judgment Rules](rules/crates-and-workspaces.md#clippy-checks-entries) say when.
 
 ```toml
 # Lint one package on its own, without its default features.
@@ -227,7 +227,7 @@ v0.2.0 adds rules that reject code v0.1.0 accepted. Commit your work first, then
 
 Expect new findings from these changes.
 
-- The [one-sanctioned-way rules](guardrails.md#one-sanctioned-way) for `dyn`, `Result<_, String>`, `bool` parameters, and `impl Into<PathBuf>`.
+- The [type and parameter restrictions](guardrails.md#restricted-types-and-parameters) for `dyn`, `Result<_, String>`, `bool` parameters, and `impl Into<PathBuf>`.
 - Files outside `src/`, `tests/`, `benches/`, and `examples/` are now checked, and code that a library or binary compiles counts as production code in any directory.
 - Suppressions and `ignore` inside `cfg_attr` or written as raw identifiers are now seen.
 - Every production [discard](guardrails.md#discards-and-test-branches) needs a `//` comment saying why, and discarding through `.ok()` is rejected.

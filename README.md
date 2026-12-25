@@ -48,7 +48,7 @@ Judgment Rules use two levels.
 | [Agent contract](agent-contract.md) | The summary that `cargo rsg contract` prints |
 | [Philosophy](docs/philosophy.md) | The Four Cs, twelve principles, admission filter, and design stances |
 | [Deterministic guardrails](docs/guardrails.md) | Every compiler, Clippy, rustdoc, rustfmt, and `cargo-rsg` check, and the four-part anti-evasion policy |
-| [Domain profiles](docs/profiles.md) | How profiles stack, the `library` and `async` profiles, and reserved profile slots |
+| [Domain profiles](docs/profiles.md) | Profile stacking, the `library` and `async` profiles, and reserved profile slots |
 | [Adoption](docs/adoption.md) | Installation, subcommands, configuration keys, per-file ownership, `exempt-crates` ratcheting, upgrading, and CI integration |
 
 ### Universal Core Judgment Rules
