@@ -25,6 +25,7 @@ pub(crate) fn check_configs(
     check_member_lint_inheritance(ws, diagnostics)?;
     check_rustfmt(ws, diagnostics)?;
     check_root_clippy(ws, diagnostics)?;
+    check_clippy_checks(ws, diagnostics);
     Ok(())
 }
 
@@ -648,6 +649,62 @@ fn check_clippy_disallowed_methods(
     }
 
     Ok(())
+}
+
+fn check_clippy_checks(ws: &WorkspaceInfo, diagnostics: &mut Vec<Diagnostic>) {
+    let manifest_rel = PathBuf::from("Cargo.toml");
+    for (idx, entry) in ws.metadata.clippy_checks.iter().enumerate() {
+        let entry_num = idx + 1;
+        if let Some(package) = &entry.package
+            && !ws.members.iter().any(|member| member.name == *package)
+        {
+            diagnostics.push(Diagnostic {
+                rule: "config.clippy-check-unknown-package".to_owned(),
+                severity: Severity::Error,
+                path: Some(manifest_rel.clone()),
+                line: None,
+                crate_name: None,
+                message: format!(
+                    "`clippy-checks[{entry_num}]` references unknown workspace package `{package}`"
+                ),
+                help: Some(
+                    "Set `package` to an existing workspace member name, or omit `package` for a workspace-wide check.".to_owned(),
+                ),
+            });
+        }
+
+        if entry.no_default_features && entry.all_features {
+            diagnostics.push(Diagnostic {
+                rule: "config.clippy-check-contradictory-features".to_owned(),
+                severity: Severity::Error,
+                path: Some(manifest_rel.clone()),
+                line: None,
+                crate_name: entry.package.clone(),
+                message: format!(
+                    "`clippy-checks[{entry_num}]` sets both `no-default-features = true` and `all-features = true`"
+                ),
+                help: Some(
+                    "Choose either `no-default-features = true` or `all-features = true`, not both.".to_owned(),
+                ),
+            });
+        }
+
+        if entry.all_features && !entry.features.is_empty() {
+            diagnostics.push(Diagnostic {
+                rule: "config.clippy-check-contradictory-features".to_owned(),
+                severity: Severity::Error,
+                path: Some(manifest_rel.clone()),
+                line: None,
+                crate_name: entry.package.clone(),
+                message: format!(
+                    "`clippy-checks[{entry_num}]` sets `all-features = true` alongside explicit `features`"
+                ),
+                help: Some(
+                    "Either use `all-features = true` alone or specify explicit `features` without `all-features`.".to_owned(),
+                ),
+            });
+        }
+    }
 }
 
 fn parse_stable_version(channel: &str) -> Option<(u64, u64, u64)> {

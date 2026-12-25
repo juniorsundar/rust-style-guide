@@ -73,6 +73,59 @@ pub struct WorkspaceMetadata {
     pub allow_ignored_tests: Vec<String>,
     /// Project-local additive Clippy overrides.
     pub clippy: ClippyMetadataOverrides,
+    /// Additional declarative `cargo clippy` passes run in Stage 3 (full check and `--ci`).
+    #[serde(deserialize_with = "deserialize_clippy_checks")]
+    pub clippy_checks: Vec<ClippyCheck>,
+}
+
+/// A declarative `cargo clippy` check entry configured in `rust-style-guide` metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case", default, deny_unknown_fields)]
+pub struct ClippyCheck {
+    /// Optional workspace member package name; omitted means workspace-wide.
+    pub package: Option<String>,
+    /// Whether to pass `--all-targets` (defaults to `true`).
+    pub all_targets: bool,
+    /// Whether to pass `--no-default-features` (defaults to `false`).
+    pub no_default_features: bool,
+    /// Whether to pass `--all-features` (defaults to `false`).
+    pub all_features: bool,
+    /// Explicit Cargo features to enable via `--features` (defaults to empty).
+    pub features: Vec<String>,
+}
+
+impl Default for ClippyCheck {
+    fn default() -> Self {
+        Self {
+            package: None,
+            all_targets: true,
+            no_default_features: false,
+            all_features: false,
+            features: Vec::new(),
+        }
+    }
+}
+
+impl ClippyCheck {
+    /// True when the entry combines mutually contradictory Cargo feature flags.
+    pub fn has_contradictory_features(&self) -> bool {
+        self.all_features && (self.no_default_features || !self.features.is_empty())
+    }
+}
+
+fn deserialize_clippy_checks<'de, D>(deserializer: D) -> Result<Vec<ClippyCheck>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    let mut checks = Vec::with_capacity(raw.len());
+    for (idx, item) in raw.into_iter().enumerate() {
+        let check = serde_json::from_value::<ClippyCheck>(item).map_err(|err| {
+            serde::de::Error::custom(format!("`clippy-checks[{}]`: {err}", idx + 1))
+        })?;
+        checks.push(check);
+    }
+    Ok(checks)
 }
 
 /// A ratcheting exemption entry for a legacy workspace member.

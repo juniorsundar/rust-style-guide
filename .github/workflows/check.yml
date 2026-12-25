@@ -154,8 +154,17 @@ jobs:
 
           if [[ "${INPUT_DENY}" == "true" ]]; then
             tools+=("cargo-deny")
-          elif [[ "${INPUT_DENY}" == "auto" && -f "${WORK_DIR}/deny.toml" ]]; then
-            tools+=("cargo-deny")
+          elif [[ "${INPUT_DENY}" == "auto" ]]; then
+            if [[ -f "${WORK_DIR}/deny.toml" ]]; then
+              tools+=("cargo-deny")
+            else
+              deny_files="$(find "${WORK_DIR}" \
+                \( -name target -o -name .git \) -prune -o \
+                -name "deny.toml" -type f -print)"
+              if [[ -n "${deny_files}" ]]; then
+                tools+=("cargo-deny")
+              fi
+            fi
           fi
 
           if [[ "${INPUT_SEMVER}" == "true" ]]; then
