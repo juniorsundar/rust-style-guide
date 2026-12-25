@@ -140,7 +140,7 @@ fn cfg_attr_feature_only_falsifiable_ignore_passes() {
     init_crate(
         pass_tmp.path(),
         "cfg_attr_ignore_feature_pass",
-        "\n[features]\nslow = []\nfast = []\n",
+        "\n[features]\ndefault = [\"slow\"]\nslow = []\nfast = []\n",
         r#"#[cfg(test)]
 mod tests {
     #[test]
@@ -172,6 +172,11 @@ mod tests {
         ignore = "falsifiable only on mixed feature assignment"
     )]
     fn gated_by_mixed_feature_assignment() {}
+
+    #[test]
+    #[cfg_attr(not(feature = "slow"), ignore = "requires slow feature")]
+    #[cfg_attr(not(feature = "fast"), ignore = "requires fast feature")]
+    fn gated_by_two_compatible_conditional_ignores() {}
 }
 "#,
     );
@@ -219,6 +224,19 @@ mod tests {
     #[test]
     #[cfg_attr(windows, cfg_attr(not(feature = "slow"), ignore = "outer platform"))]
     fn platform_outer_feature_inner() {}
+
+    #[test]
+    #[cfg_attr(feature = "slow", ignore = "ignored with slow")]
+    #[cfg_attr(not(feature = "slow"), ignore = "ignored without slow")]
+    fn combined_two_attrs_always_ignored() {}
+
+    #[test]
+    #[cfg_attr(
+        all(),
+        cfg_attr(feature = "slow", ignore = "nested with slow"),
+        cfg_attr(not(feature = "slow"), ignore = "nested without slow")
+    )]
+    fn combined_single_cfg_attr_always_ignored() {}
 }
 "#,
     );
@@ -237,6 +255,8 @@ mod tests {
             ("src/lib.rs".to_owned(), 16),
             ("src/lib.rs".to_owned(), 20),
             ("src/lib.rs".to_owned(), 24),
+            ("src/lib.rs".to_owned(), 28),
+            ("src/lib.rs".to_owned(), 33),
         ],
         "unexpected ast.unapproved-ignore sites: {json:#}"
     );

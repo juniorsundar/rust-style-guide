@@ -743,31 +743,49 @@ fn visit_cfg_attr_items_with_predicates(
 }
 
 fn find_unapproved_ignore_line(attrs: &[Attribute]) -> Option<usize> {
-    attrs.iter().find_map(|attr| {
+    let mut first_conditional_line = None;
+    let mut conditional_clauses = Vec::new();
+
+    for attr in attrs {
         if path_is_ident(attr.path(), "ignore") {
             return Some(attr.span().start().line);
         }
         if !path_is_ident(attr.path(), "cfg_attr") {
-            return None;
+            continue;
         }
         let Meta::List(list) = &attr.meta else {
-            return None;
+            continue;
         };
+        let attr_line = attr.span().start().line;
         let mut found_unapproved = false;
         visit_cfg_attr_items_with_predicates(
             &list.tokens,
             false,
             &mut |attr_tokens, _, enclosing_predicates| {
-                if !found_unapproved
-                    && attr_tokens_is_ignore(&attr_tokens)
-                    && !predicates_allow_conditional_ignore(enclosing_predicates)
-                {
+                if found_unapproved || !attr_tokens_is_ignore(&attr_tokens) {
+                    return;
+                }
+                if predicates_allow_conditional_ignore(enclosing_predicates) {
+                    first_conditional_line.get_or_insert(attr_line);
+                    conditional_clauses.push(CfgPredicate::All(enclosing_predicates.to_vec()));
+                } else {
                     found_unapproved = true;
                 }
             },
         );
-        found_unapproved.then(|| attr.span().start().line)
-    })
+        if found_unapproved {
+            return Some(attr_line);
+        }
+    }
+
+    if conditional_clauses.len() > 1 {
+        let combined = CfgPredicate::Any(conditional_clauses);
+        if !predicates_allow_conditional_ignore(&[combined]) {
+            return first_conditional_line;
+        }
+    }
+
+    None
 }
 
 fn attr_tokens_is_ignore(tokens: &TokenStream) -> bool {
