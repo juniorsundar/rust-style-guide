@@ -180,7 +180,7 @@ fn run_profile_feature_matrix_checks(
                             member.name
                         ),
                         help: Some(
-                            "Ensure crates with feature-matrix checks pass Clippy with `-D warnings` under both --no-default-features and --all-features.".to_owned(),
+                            "Fix the Clippy warnings this feature set reports. The crate must pass with both --no-default-features and --all-features.".to_owned(),
                         ),
                     });
                 }

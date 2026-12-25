@@ -45,7 +45,22 @@ pub type Result<T> = std::result::Result<T, OrderError>;
 
 When defining a custom `Result<T>` alias, keep `std::result::Result<T, E>` explicit whenever a function returns a different error type so readers can see the actual type immediately.
 
-You **MUST NOT** silently discard `Result` values with `let _ = ...` or `.ok()` (enforced in [Deterministic guardrails](../guardrails.md)).
+You **MUST NOT** return `Result<_, String>` from production code (enforced in [Deterministic guardrails](../guardrails.md#one-sanctioned-way)). A `String` cannot be matched on, and it hides what can fail.
+
+Where a user-facing boundary hides an underlying parser error on purpose, keep `.map_err(|_| ...)` with a reasoned `#[expect(clippy::map_err_ignore, reason = "...")]`.
+
+## Discarding a `Result`
+
+You **MUST** handle every `Result`. When a failure really can be ignored, write `let _ = ...` and say why in a comment directly above it.
+
+```rust
+pub fn acknowledge(shutdown: &std::sync::mpsc::Sender<()>) {
+    // The receiver is only gone when shutdown has already finished.
+    let _ = shutdown.send(());
+}
+```
+
+`.ok();` on its own is rejected by `clippy::unused_result_ok`. You **MUST NOT** get around that with `let _ = result.ok();` or `let _ignored = ...;`. No lint catches the first, or the second when the value comes from a function call, and both hide the discard from a reader.
 
 ## Panic and assertion policy
 

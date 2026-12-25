@@ -21,10 +21,10 @@ In multi-crate workspaces, every non-exempt member retains `[lints] workspace = 
 profiles = ["library", "async"]
 ```
 
-`cargo rsg sync` reconciles standard crate-local files so plain `cargo clippy` and IDE (`rust-analyzer`) diagnostics match CI automatically.
+`cargo rsg sync` reconciles standard crate-local files, so plain `cargo clippy` and IDE (`rust-analyzer`) sessions report the same profile lints as CI. Run it after you change `profiles`.
 
 - Crate-root `#![deny(...)]` blocks are managed between `// rsg:profile-begin` and `// rsg:profile-end` delimiters.
-- Merged crate-local `clippy.toml` files are generated only when an active profile adds `clippy.toml` bans (currently `async`). Because Clippy replaces the workspace root `clippy.toml` whenever a crate-local `clippy.toml` exists, `cargo-rsg` always generates a merged superset containing the Universal Core, project-local metadata bans, and active profile bans.
+- Merged crate-local `clippy.toml` files are generated only when an active profile adds `clippy.toml` bans (currently `async`). In a single-crate repository those bans go into the root `clippy.toml`. Because Clippy replaces the workspace root `clippy.toml` whenever a crate-local `clippy.toml` exists, `cargo-rsg` always generates a merged superset containing the Universal Core, project-local metadata bans, and active profile bans.
 
 ## Active profiles
 
@@ -36,24 +36,80 @@ Use `library` for shared internal libraries and published crates.
 
 - Crate-root `deny` lints apply to the `lib` target root (`src/lib.rs`) only in mixed `lib`+`bin` packages (`missing_docs`, `missing_debug_implementations`, `unreachable_pub`, `clippy::print_stdout`, `clippy::print_stderr`, and `clippy::exit`).
 - No crate-local `clippy.toml` is required because `allow-print-in-tests = true` is already set in the Universal Core root `clippy.toml`.
-- When a `library` crate defines Cargo features, `cargo rsg check` verifies compilation under both `--no-default-features` and `--all-features`.
-- Publishable `library` crates can opt into `cargo-semver-checks` via `cargo rsg check --ci` and the reusable workflow.
+- When a `library` crate has a non-empty `[features]` table, `cargo rsg check` runs `cargo clippy -p <crate> -- -D warnings` once with `--no-default-features` and once with `--all-features`. These passes cover the library and binary targets, not tests, and `--quick` skips them.
+- Under `cargo rsg check --ci`, `cargo-semver-checks` is optional. If it is installed, it runs for each non-exempt, publishable `library` crate, and a reported problem fails the check. If it is not installed, the check still passes and prints the advisory note `cargo-semver-checks is not installed, so SemVer compatibility was not checked for: <crates>`. A crate with `publish = false`, set directly or inherited from the workspace, is not publishable.
+- The reusable workflow installs `cargo-semver-checks` only with `cargo-semver-checks: true`. Set it for published libraries.
 
 #### Library judgment rules
 
 - **MUST** return typed `#[non_exhaustive]` error enums from public APIs by default. Opaque error structs (exposing a `kind()` method or predicates, plus optional `Backtrace` capture) are permitted when semver insulation or `Result` size warrants them. Never expose `Box<dyn Error>`, `anyhow`, or `eyre` in public library signatures.
 - **MUST NOT** write directly to stdout/stderr or call `std::process::exit`. Return structured values or errors and let the binary caller decide presentation and exit codes.
-- **MUST** keep every Cargo feature additive and positively named so `--all-features` and `--no-default-features` both compile cleanly.
+- **MUST** keep every Cargo feature additive and positively named so `--all-features` and `--no-default-features` both pass Clippy.
 - **SHOULD** keep public re-exports deliberate, document all public items concisely, and implement `Debug` on all public types.
 
 ### `async`
 
 Use `async` for crates that define or drive `async` tasks, networked services, or async I/O.
 
+#### `async` is required for async code
+
+A non-exempt crate whose production code contains an `async fn` or an `async` block must declare `async`. `cargo rsg check` reports `profile.async-required` otherwise, and there is no flag to opt out.
+
+The one exception is an internal test-support crate, recognised from the workspace's own manifests. It sets `publish = false`, has no binary target, and at least one other member depends on it, all of them through `[dev-dependencies]` only.
+
+Keep synchronous logic in crates without the profile, and put async I/O in its own crate around that core. A synchronous crate that only needs a `std::future::poll_fn` adapter returns `impl Future` from a plain function, so it has no `async fn` or `async` block.
+
+```rust
+use std::future::poll_fn;
+use std::task::Poll;
+
+/// Resolves to the next queued value.
+pub fn next_value(queue: &mut Vec<u32>) -> impl Future<Output = Option<u32>> {
+    poll_fn(move |_context| Poll::Ready(queue.pop()))
+}
+```
+
 #### Async guardrails
 
 - Crate-root `deny` lint `clippy::large_futures` applies to both `lib` and `bin` roots in mixed `lib`+`bin` packages (escalated from Universal Core `warn` to `deny`).
-- A merged crate-local `clippy.toml` adds `disallowed-methods` entries banning blocking standard-library calls on async executors (`std::thread::sleep`, blocking `std::net`, and blocking `std::fs` operations) and unbounded channels across `std::sync::mpsc::channel` and common async runtimes (`tokio`, `futures`, `async_channel`). Runtime-specific paths use `allow-invalid = true` so crates on another executor still parse cleanly.
+- A merged crate-local `clippy.toml` adds `disallowed-methods` entries banning blocking standard-library calls on async executors (`std::thread::sleep`, the `std::net` connect and bind calls, and the common `std::fs` functions) and unbounded channels across `std::sync::mpsc::channel` and common async runtimes (`tokio`, `futures`, `async_channel`). Runtime-specific paths use `allow-invalid = true` so crates on another executor still parse cleanly.
+
+#### Blocking calls in tests
+
+Clippy has no test exemption for `disallowed_methods`, so these bans also apply to tests. A test, benchmark, or example root may suppress that one lint for the whole target. This is the only crate-root suppression `cargo-rsg` accepts. It must be an `expect` with a reason and name no other lint, and it appears in the test column of the suppression audit.
+
+```rust
+// tests/integration/main.rs
+#![expect(
+    clippy::disallowed_methods,
+    reason = "tests read fixtures with blocking filesystem calls"
+)]
+
+#[test]
+fn reads_the_manifest() -> std::io::Result<()> {
+    let manifest = std::fs::read_to_string("Cargo.toml")?;
+    assert!(manifest.contains("[package]"));
+    Ok(())
+}
+```
+
+For unit tests, put the `expect` on the test module. Add either one only where a banned call exists, because an unused `expect` fails the check.
+
+```rust
+#[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "tests read fixtures with blocking filesystem calls"
+)]
+mod tests {
+    #[test]
+    fn reads_the_manifest() -> std::io::Result<()> {
+        let manifest = std::fs::read_to_string("Cargo.toml")?;
+        assert!(manifest.contains("[package]"));
+        Ok(())
+    }
+}
+```
 
 #### Async judgment rules
 

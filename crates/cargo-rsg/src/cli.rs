@@ -16,7 +16,7 @@ use crate::reconcile::{ChangeKind, InitOptions, ReconcileReport, SyncOptions, ru
     name = "cargo-rsg",
     bin_name = "cargo rsg",
     version,
-    about = "Unified Rust style guide guardrail CLI, baseline reconciler, and offline contract renderer"
+    about = "Check and sync a Rust repository against rust-style-guide"
 )]
 pub struct Cli {
     /// Subcommand to execute.
@@ -27,26 +27,26 @@ pub struct Cli {
 /// Top-level `cargo rsg` subcommands.
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Initialize a repository with Universal Core configs and metadata.
+    /// Add the Universal Core configs and metadata to a repository.
     Init(InitArgs),
-    /// Reconcile managed configs, profile blocks, and workflow refs to the installed version.
+    /// Update managed configs, profile blocks, and workflow refs to the installed version.
     Sync(SyncArgs),
-    /// Run the full Universal Core and Domain Profile verification pipeline.
+    /// Run every check for the Universal Core and the active Domain Profiles.
     Check(CheckArgs),
-    /// Print the offline contract tailored to this repository's active profiles.
+    /// Print the agent contract for this repository's active profiles. Works offline.
     Contract(ContractArgs),
 }
 
 /// Arguments for `cargo rsg contract`.
 #[derive(Debug, Args)]
 pub struct ContractArgs {
-    /// Filter strictly to a single workspace member crate's profiles.
+    /// Show the profiles of one workspace member only.
     #[arg(short = 'p', long = "package", value_name = "CRATE")]
     pub package: Option<String>,
-    /// Explicit Domain Profile override (repeatable: `library`, `async`).
+    /// Show this Domain Profile instead of the detected ones (repeatable: `library`, `async`).
     #[arg(long = "profile", value_name = "PROFILE")]
     pub profiles: Vec<String>,
-    /// Output Universal Core plus all active Domain Profiles.
+    /// Show the Universal Core and every Domain Profile, used or not.
     #[arg(long)]
     pub all: bool,
     /// Path to workspace directory or `Cargo.toml` (defaults to current directory).
@@ -60,10 +60,10 @@ pub struct InitArgs {
     /// Domain Profile to enable (repeatable: `library`, `async`).
     #[arg(long = "profile", value_name = "PROFILE")]
     pub profiles: Vec<String>,
-    /// Seed explicit reason-bearing `exempt-crates` entries for existing members.
+    /// Add every existing member to `exempt-crates`, with a placeholder reason, to migrate one at a time.
     #[arg(long)]
     pub ratchet: bool,
-    /// Scaffold a consumer-owned starter `deny.toml` if one does not already exist.
+    /// Write a starter `deny.toml` if there is none. `sync` never overwrites it.
     #[arg(long)]
     pub with_deny: bool,
     /// Path to workspace directory or `Cargo.toml` (defaults to current directory).
@@ -101,16 +101,16 @@ pub struct CheckArgs {
     /// Diagnostic output format (`human` or `json`).
     #[arg(long, value_enum, default_value_t = CheckFormatArg::Human)]
     pub format: CheckFormatArg,
-    /// Git ref used to report touched workspace crates.
+    /// Report which workspace crates changed since this git ref.
     #[arg(long, value_name = "REF")]
     pub diff_base: Option<String>,
     /// Stop at the first failing verification stage.
     #[arg(long)]
     pub fail_fast: bool,
-    /// Run stages 1 to 3 only and print a non-final warning banner.
+    /// Run stages 1 to 3 and the audit, without `clippy-checks` or feature-matrix passes. Not a final check.
     #[arg(long)]
     pub quick: bool,
-    /// Add `--locked` builds and run enabled optional CI tools.
+    /// Pass `--locked` to Cargo and run cargo-deny, cargo-semver-checks, and cargo-machete where they apply.
     #[arg(long)]
     pub ci: bool,
     /// Path to workspace directory or `Cargo.toml` (defaults to current directory).
@@ -259,7 +259,7 @@ fn handle_check(args: CheckArgs) -> ExitCode {
 fn print_check_human(report: &CheckReport) {
     if report.quick {
         println!(
-            "WARNING: --quick mode ran stages 1 to 3 only. Docs and tests were skipped. Run full `cargo rsg check` before finishing."
+            "WARNING: --quick mode ran stages 1 to 3 only. Docs, tests, clippy-checks, and feature-matrix passes were skipped. Run full `cargo rsg check` before finishing."
         );
     }
 

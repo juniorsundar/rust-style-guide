@@ -103,11 +103,11 @@ fn check_no_string_error(
             line: Some(line),
             crate_name: Some(entry.crate_name.clone()),
             message: format!(
-                "function `{}` returns `Result<_, String>` in production source",
+                "function `{}` returns `Result<_, String>` in production code",
                 signature.ident.unraw()
             ),
             help: Some(
-                "Define a typed error enum (e.g. with `thiserror::Error`) instead of returning `String` errors."
+                "Return a typed error enum, for example one that derives `thiserror::Error`, instead of a `String`."
                     .to_owned(),
             ),
         });
@@ -293,7 +293,7 @@ fn check_no_bool_param(
                 line: Some(pat_type.span().start().line),
                 crate_name: Some(entry.crate_name.clone()),
                 message: format!(
-                    "function `{}` takes a `bool` parameter alongside other parameters in production source",
+                    "function `{}` takes a `bool` parameter alongside other parameters in production code",
                     signature.ident.unraw()
                 ),
                 help: Some(
@@ -364,7 +364,7 @@ fn check_no_impl_into_path(
                 line: Some(line),
                 crate_name: Some(entry.crate_name.clone()),
                 message: format!(
-                    "function `{}` takes an `impl Into<PathBuf>` parameter in production source",
+                    "function `{}` takes an `impl Into<PathBuf>` parameter in production code",
                     signature.ident.unraw()
                 ),
                 help: Some(

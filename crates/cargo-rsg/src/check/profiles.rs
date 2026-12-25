@@ -91,7 +91,7 @@ fn verify_source_block(
                 line: Some(start + 1),
                 crate_name: Some(crate_name.to_owned()),
                 message: format!(
-                    "crate `{crate_name}` has a stale managed profile block but no active profile crate-root lints"
+                    "crate `{crate_name}` has a managed profile block, but none of its profiles adds crate-root lints to this target"
                 ),
                 help: Some("run `cargo rsg sync` to remove stale profile blocks".to_owned()),
             });

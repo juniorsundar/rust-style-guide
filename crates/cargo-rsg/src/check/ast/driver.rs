@@ -182,7 +182,7 @@ fn emit_async_profile_diagnostics(
                 line: Some(line),
                 crate_name: Some(crate_name.clone()),
                 message: format!(
-                    "crate `{crate_name}` uses `async fn` or `async` blocks in production source without declaring the `async` Domain Profile"
+                    "crate `{crate_name}` uses `async fn` or `async` blocks in production code without declaring the `async` Domain Profile"
                 ),
                 help: Some(
                     "Add `\"async\"` to `[package.metadata.rust-style-guide].profiles` and run `cargo rsg sync`, or keep the crate synchronous."

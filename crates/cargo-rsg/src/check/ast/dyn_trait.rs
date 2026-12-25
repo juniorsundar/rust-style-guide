@@ -49,10 +49,10 @@ pub(super) fn check_dyn_trait_object(
         path: Some(entry.rel_path.clone()),
         line: Some(trait_obj.span().start().line),
         crate_name: Some(entry.crate_name.clone()),
-        message: "`dyn` trait object is forbidden in production source of internal or binary-only crates"
+        message: "`dyn` trait object is forbidden in production code of internal or binary-only crates"
             .to_owned(),
         help: Some(
-            "Use a closed enum for internal dispatch, a named `type` alias for `dyn Fn*` callbacks, `dyn Error` / `dyn Future`, or record a narrow `allow-dyn-trait` entry with a reason."
+            "Use a closed enum for internal dispatch. `dyn Error`, `dyn Future`, and `dyn Fn*` inside a `type` alias are allowed. For anything else, add an `allow-dyn-trait` entry with a reason."
                 .to_owned(),
         ),
     });
