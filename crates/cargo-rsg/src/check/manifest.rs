@@ -1,7 +1,8 @@
 //! Resolved Cargo manifest invariant checks for `cargo rsg check`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::Deserialize;
@@ -20,10 +21,19 @@ struct ResolvedMetadata {
     resolve: Option<ResolveGraph>,
 }
 
+/// Resolved manifest facts shared with downstream Stage 1 checks.
+#[derive(Debug, Default)]
+pub(crate) struct ManifestFacts {
+    /// Non-publishable, binary-free workspace crates depended on solely via dev-dependencies.
+    pub(crate) test_support_crates: HashSet<String>,
+}
+
 #[derive(Debug, Deserialize)]
 struct ResolvedPackage {
     id: String,
     name: String,
+    #[serde(default)]
+    publish: Option<Vec<String>>,
     #[serde(default)]
     features: BTreeMap<String, Vec<String>>,
     #[serde(default)]
@@ -75,13 +85,16 @@ pub(crate) fn check_manifests(
     manifest_or_dir: &Path,
     ws: &WorkspaceInfo,
     diagnostics: &mut Vec<Diagnostic>,
-) -> Result<(), CheckError> {
+) -> Result<ManifestFacts, CheckError> {
     check_integration_test_targets(ws, diagnostics);
 
     let resolved = load_resolved_metadata(manifest_or_dir)?;
-    check_default_features(ws, &resolved, diagnostics);
+    check_default_features(ws, &resolved, diagnostics)?;
     check_workspace_dependency_depth(ws, &resolved, diagnostics);
-    Ok(())
+    let test_support_crates = collect_test_support_crates(ws, &resolved);
+    Ok(ManifestFacts {
+        test_support_crates,
+    })
 }
 
 fn load_resolved_metadata(manifest_or_dir: &Path) -> Result<ResolvedMetadata, CheckError> {
@@ -140,11 +153,78 @@ fn check_integration_test_targets(ws: &WorkspaceInfo, diagnostics: &mut Vec<Diag
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct DepInheritance {
+    from_workspace: bool,
+    has_direct: bool,
+    overrides_default_true: bool,
+}
+
+impl DepInheritance {
+    fn is_workspace_only(self) -> bool {
+        self.from_workspace && !self.has_direct && !self.overrides_default_true
+    }
+}
+
+fn load_member_dep_inheritance(
+    manifest_path: &Path,
+) -> Result<HashMap<String, DepInheritance>, CheckError> {
+    let raw = fs::read_to_string(manifest_path).map_err(|source| CheckError::Io {
+        path: manifest_path.to_path_buf(),
+        source,
+    })?;
+    let Ok(parsed) = toml::from_str::<toml::Value>(&raw) else {
+        return Ok(HashMap::new());
+    };
+
+    let mut result: HashMap<String, DepInheritance> = HashMap::new();
+    let mut collect_table = |deps_table: &toml::map::Map<String, toml::Value>| {
+        for (key, value) in deps_table {
+            let entry = result.entry(key.clone()).or_default();
+            let Some(table) = value.as_table() else {
+                entry.has_direct = true;
+                continue;
+            };
+            let from_workspace = table
+                .get("workspace")
+                .and_then(toml::Value::as_bool)
+                .unwrap_or(false);
+            let overrides_default_true = table
+                .get("default-features")
+                .or_else(|| table.get("default_features"))
+                .and_then(toml::Value::as_bool)
+                .unwrap_or(false);
+            if from_workspace {
+                entry.from_workspace = true;
+            } else {
+                entry.has_direct = true;
+            }
+            entry.overrides_default_true |= overrides_default_true;
+        }
+    };
+
+    if let Some(deps) = parsed.get("dependencies").and_then(toml::Value::as_table) {
+        collect_table(deps);
+    }
+    if let Some(targets) = parsed.get("target").and_then(toml::Value::as_table) {
+        for target_cfg in targets.values() {
+            if let Some(deps) = target_cfg
+                .get("dependencies")
+                .and_then(toml::Value::as_table)
+            {
+                collect_table(deps);
+            }
+        }
+    }
+
+    Ok(result)
+}
+
 fn check_default_features(
     ws: &WorkspaceInfo,
     resolved: &ResolvedMetadata,
     diagnostics: &mut Vec<Diagnostic>,
-) {
+) -> Result<(), CheckError> {
     let pkg_by_id: HashMap<&str, &ResolvedPackage> = resolved
         .packages
         .iter()
@@ -177,6 +257,8 @@ fn check_default_features(
         .map(String::as_str)
         .collect();
 
+    let mut workspace_violations: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+
     for member in &ws.members {
         if member.is_exempt {
             continue;
@@ -186,40 +268,95 @@ fn check_default_features(
         };
         let node = node_by_id.get(pkg.id.as_str()).copied();
         let rel = rel_to_root(&ws.workspace_root, &member.manifest_path);
+        let inheritance = if ws.is_single_crate {
+            HashMap::new()
+        } else {
+            load_member_dep_inheritance(&member.manifest_path)?
+        };
 
         for dep in &pkg.dependencies {
-            if dep.kind.is_some() || !dep.uses_default_features {
-                continue;
-            }
-            if allowlist.contains(dep.name.as_str())
-                || dep
-                    .rename
-                    .as_deref()
-                    .is_some_and(|alias| allowlist.contains(alias))
+            if dep.kind.is_some()
+                || !dep.uses_default_features
+                || is_allowlisted_dep(dep, &allowlist)
+                || !resolved_dep_has_default_feature(dep, node, &pkg_by_id)
             {
                 continue;
             }
 
-            let dep_has_default = resolved_dep_has_default_feature(dep, node, &pkg_by_id);
-            if dep_has_default {
-                let display_name = dep.rename.as_deref().unwrap_or(&dep.name);
-                diagnostics.push(Diagnostic {
-                    rule: "manifest.default-features-enabled".to_owned(),
-                    severity: Severity::Error,
-                    path: Some(rel.clone()),
-                    line: None,
-                    crate_name: Some(member.name.clone()),
-                    message: format!(
-                        "runtime dependency `{display_name}` in crate `{}` enables default features. Set `default-features = false`",
-                        member.name
-                    ),
-                    help: Some(
-                        "set `default-features = false` and opt into required features explicitly, or add to `allow-default-features`"
-                            .to_owned(),
-                    ),
-                });
+            let display_name = dep.rename.as_deref().unwrap_or(&dep.name);
+            let dep_inherit = inheritance.get(display_name).copied().unwrap_or_default();
+
+            if !ws.is_single_crate && dep_inherit.is_workspace_only() {
+                workspace_violations
+                    .entry(display_name.to_owned())
+                    .or_default()
+                    .insert(member.name.clone());
+            } else {
+                push_member_default_feature_diagnostic(
+                    &rel,
+                    &member.name,
+                    display_name,
+                    diagnostics,
+                );
             }
         }
+    }
+
+    emit_workspace_default_feature_diagnostics(workspace_violations, diagnostics);
+    Ok(())
+}
+
+fn is_allowlisted_dep(dep: &DeclaredDependency, allowlist: &HashSet<&str>) -> bool {
+    allowlist.contains(dep.name.as_str())
+        || dep
+            .rename
+            .as_deref()
+            .is_some_and(|alias| allowlist.contains(alias))
+}
+
+fn push_member_default_feature_diagnostic(
+    rel: &Path,
+    crate_name: &str,
+    display_name: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    diagnostics.push(Diagnostic {
+        rule: "manifest.default-features-enabled".to_owned(),
+        severity: Severity::Error,
+        path: Some(rel.to_path_buf()),
+        line: None,
+        crate_name: Some(crate_name.to_owned()),
+        message: format!(
+            "runtime dependency `{display_name}` in crate `{crate_name}` enables default features. Set `default-features = false`"
+        ),
+        help: Some(
+            "set `default-features = false` and opt into required features explicitly, or add to `allow-default-features`"
+                .to_owned(),
+        ),
+    });
+}
+
+fn emit_workspace_default_feature_diagnostics(
+    workspace_violations: BTreeMap<String, BTreeSet<String>>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    for (dep_name, affected_crates) in workspace_violations {
+        let crate_list: Vec<&str> = affected_crates.iter().map(String::as_str).collect();
+        diagnostics.push(Diagnostic {
+            rule: "manifest.default-features-enabled".to_owned(),
+            severity: Severity::Error,
+            path: Some(PathBuf::from("Cargo.toml")),
+            line: None,
+            crate_name: None,
+            message: format!(
+                "workspace dependency `{dep_name}` enables default features (affected crates: {}). Set `default-features = false` in `[workspace.dependencies]`",
+                crate_list.join(", ")
+            ),
+            help: Some(
+                "set `default-features = false` in `[workspace.dependencies]` and opt into required features explicitly, or add to `allow-default-features`"
+                    .to_owned(),
+            ),
+        });
     }
 }
 
@@ -239,7 +376,10 @@ fn resolved_dep_has_default_feature(
         if let Some(target_pkg) = pkg_by_id.get(resolved_dep.pkg.as_str())
             && target_pkg.name == dep.name
         {
-            return target_pkg.features.contains_key("default");
+            return target_pkg
+                .features
+                .get("default")
+                .is_some_and(|items| !items.is_empty());
         }
     }
 
@@ -355,4 +495,70 @@ fn longest_chain<'a>(
 
 fn is_normal_dep(dep_kinds: &[ResolveDepKind]) -> bool {
     dep_kinds.is_empty() || dep_kinds.iter().any(|entry| entry.kind.is_none())
+}
+
+fn collect_test_support_crates(ws: &WorkspaceInfo, resolved: &ResolvedMetadata) -> HashSet<String> {
+    let Some(graph) = resolved.resolve.as_ref() else {
+        return HashSet::new();
+    };
+
+    let member_id_set: HashSet<&str> = resolved
+        .workspace_members
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let pkg_by_name: HashMap<&str, &ResolvedPackage> = resolved
+        .packages
+        .iter()
+        .filter(|pkg| member_id_set.contains(pkg.id.as_str()))
+        .map(|pkg| (pkg.name.as_str(), pkg))
+        .collect();
+
+    let mut dev_dependents: HashMap<&str, usize> = HashMap::new();
+    let mut non_dev_dependents: HashMap<&str, usize> = HashMap::new();
+
+    for node in &graph.nodes {
+        if !member_id_set.contains(node.id.as_str()) {
+            continue;
+        }
+        for dep in &node.deps {
+            if dep.pkg == node.id || !member_id_set.contains(dep.pkg.as_str()) {
+                continue;
+            }
+            let dev_only = !dep.dep_kinds.is_empty()
+                && dep
+                    .dep_kinds
+                    .iter()
+                    .all(|entry| entry.kind.as_deref() == Some("dev"));
+            if dev_only {
+                *dev_dependents.entry(dep.pkg.as_str()).or_insert(0) += 1;
+            } else {
+                *non_dev_dependents.entry(dep.pkg.as_str()).or_insert(0) += 1;
+            }
+        }
+    }
+
+    let mut exempt = HashSet::new();
+    for member in &ws.members {
+        let Some(pkg) = pkg_by_name.get(member.name.as_str()) else {
+            continue;
+        };
+        let publish_disabled = pkg.publish.as_ref().is_some_and(Vec::is_empty);
+        let has_bin_target = member
+            .targets
+            .iter()
+            .any(|target| target.kinds.iter().any(|kind| kind == "bin"));
+        let has_dev_dependents = dev_dependents.get(pkg.id.as_str()).copied().unwrap_or(0) > 0;
+        let has_non_dev_dependents = non_dev_dependents
+            .get(pkg.id.as_str())
+            .copied()
+            .unwrap_or(0)
+            > 0;
+
+        if publish_disabled && !has_bin_target && has_dev_dependents && !has_non_dev_dependents {
+            exempt.insert(member.name.clone());
+        }
+    }
+
+    exempt
 }

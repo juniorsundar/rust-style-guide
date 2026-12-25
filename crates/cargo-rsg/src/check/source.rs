@@ -34,7 +34,9 @@ pub(crate) enum TargetRootKind {
     ProcMacro,
     /// Binary target root (`bin`).
     Bin,
-    /// Other target root (`test`, `bench`, `example`, `custom-build`).
+    /// Integration test, benchmark, or example target root (`test`, `bench`, `example`).
+    TestBenchExample,
+    /// Other target root (e.g. `custom-build`).
     Other,
 }
 
@@ -154,6 +156,11 @@ fn target_root_kind_for_file(member: &MemberCrate, abs_path: &Path) -> TargetRoo
                     "proc-macro" => return TargetRootKind::ProcMacro,
                     "lib" | "rlib" | "dylib" | "cdylib" | "staticlib" => kind = TargetRootKind::Lib,
                     "bin" if kind != TargetRootKind::Lib => kind = TargetRootKind::Bin,
+                    "test" | "bench" | "example"
+                        if matches!(kind, TargetRootKind::None | TargetRootKind::Other) =>
+                    {
+                        kind = TargetRootKind::TestBenchExample;
+                    }
                     _ => {}
                 }
             }

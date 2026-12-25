@@ -33,7 +33,8 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-default = []
+default = ["std"]
+std = []
 "#,
     );
     write_file(root, "vendor/dep-with-default/src/lib.rs", "//! Fixture.\n");
@@ -58,7 +59,8 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-default = []
+default = ["std"]
+std = []
 "#,
     );
     write_file(root, "vendor/dep-allowlisted/src/lib.rs", "//! Fixture.\n");
@@ -391,4 +393,118 @@ resolver = "2"
         "only `a` (4 hops) should exceed the 3-hop limit; `b` (3 hops) must pass: {depth_diags:?}"
     );
     assert_eq!(depth_diags[0]["crate_name"], "a");
+}
+
+fn seed_workspace_default_features_fixture(root: &Path) {
+    let vendors = [
+        ("empty-default", "default = []\nextra = []\n"),
+        ("real-default", "default = [\"std\"]\nstd = []\n"),
+        ("local-override", "default = [\"std\"]\nstd = []\n"),
+    ];
+    for (name, features) in vendors {
+        write_file(
+            root,
+            &format!("vendor/{name}/Cargo.toml"),
+            &format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[features]\n{features}"
+            ),
+        );
+        write_file(root, &format!("vendor/{name}/src/lib.rs"), "");
+    }
+
+    write_file(
+        root,
+        "Cargo.toml",
+        r#"[workspace]
+members = ["crates/alpha", "crates/beta", "crates/legacy"]
+resolver = "3"
+
+[workspace.dependencies]
+empty-default = { path = "vendor/empty-default" }
+real-default = { path = "vendor/real-default" }
+local-override = { path = "vendor/local-override", default-features = false }
+"#,
+    );
+
+    let members = [
+        (
+            "alpha",
+            "empty-default = { workspace = true }\nreal-default = { workspace = true }\nlocal-override = { workspace = true }\n",
+        ),
+        (
+            "beta",
+            "empty-default = { workspace = true }\nreal-default = { workspace = true }\nlocal-override = { workspace = true, default-features = true }\n",
+        ),
+        ("legacy", "real-default = { workspace = true }\n"),
+    ];
+    for (name, deps) in members {
+        write_file(
+            root,
+            &format!("crates/{name}/Cargo.toml"),
+            &format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\n{deps}"
+            ),
+        );
+        write_file(root, &format!("crates/{name}/src/lib.rs"), "");
+    }
+}
+
+#[test]
+fn default_features_ignores_empty_default_and_deduplicates_workspace_deps() {
+    let dir = tempdir().expect("tempdir");
+    seed_workspace_default_features_fixture(dir.path());
+
+    let init = run_rsg(dir.path(), &["init"]);
+    assert!(
+        init.status.success(),
+        "init failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+
+    let root_toml = read_file(dir.path(), "Cargo.toml").replace(
+        "[workspace.metadata.rust-style-guide]",
+        "[workspace.metadata.rust-style-guide]\nexempt-crates = [{ name = \"legacy\", reason = \"migration\" }]",
+    );
+    write_file(dir.path(), "Cargo.toml", &root_toml);
+
+    let output = run_rsg(dir.path(), &["check", "--quick", "--format", "json"]);
+    assert!(!output.status.success());
+    let json: Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
+    let df_diags: Vec<&Value> = json["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .filter(|diag| diag["rule"] == "manifest.default-features-enabled")
+        .collect();
+
+    assert_eq!(
+        df_diags.len(),
+        2,
+        "expected exactly 1 root diagnostic for `real-default` and 1 member diagnostic for `local-override`: {df_diags:#?}"
+    );
+
+    let root_diag = df_diags
+        .iter()
+        .find(|diag| diag["path"] == "Cargo.toml")
+        .expect("expected deduplicated root Cargo.toml diagnostic");
+    assert!(root_diag["crate_name"].is_null());
+    let root_msg = root_diag["message"].as_str().expect("message");
+    assert!(
+        root_msg.contains("real-default")
+            && root_msg.contains("alpha")
+            && root_msg.contains("beta")
+            && !root_msg.contains("legacy"),
+        "unexpected root diagnostic message: {root_msg}"
+    );
+
+    let member_diag = df_diags
+        .iter()
+        .find(|diag| diag["path"] == "crates/beta/Cargo.toml")
+        .expect("expected member diagnostic for local override");
+    assert_eq!(member_diag["crate_name"], "beta");
+    let member_msg = member_diag["message"].as_str().expect("message");
+    assert!(
+        member_msg.contains("local-override"),
+        "unexpected member diagnostic message: {member_msg}"
+    );
 }

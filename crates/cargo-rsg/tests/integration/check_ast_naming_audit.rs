@@ -312,3 +312,423 @@ fn emits_deterministic_suppression_audit_large_file_hints_and_diff_base_summary(
     assert!(stdout.contains("large file hints (1):"));
     assert!(stdout.contains("diff base HEAD~1: 1 file(s), 1 crate(s) touched (audit_demo)"));
 }
+
+#[test]
+fn logic_free_parent_exempts_test_bench_example_trees_but_rejects_prod_src() {
+    let tmp = TempDir::new().expect("tempdir");
+    init_clean_single_crate(tmp.path(), "parent_scope_demo");
+
+    // Clean production parent + child.
+    write_file(
+        tmp.path(),
+        "src/lib.rs",
+        "mod domain;\n\npub use domain::answer;\n",
+    );
+    write_file(
+        tmp.path(),
+        "src/domain.rs",
+        "pub fn answer() -> u32 {\n    42\n}\n",
+    );
+
+    // Integration test, bench, and example parents with private helper submodules AND logic.
+    write_file(
+        tmp.path(),
+        "tests/integration/main.rs",
+        "mod harness;\n\n#[test]\nfn runs_with_helper() {\n    assert_eq!(harness::expected(), parent_scope_demo::answer());\n}\n",
+    );
+    write_file(
+        tmp.path(),
+        "tests/integration/harness.rs",
+        "pub(crate) fn expected() -> u32 {\n    42\n}\n",
+    );
+    write_file(
+        tmp.path(),
+        "benches/throughput/main.rs",
+        "mod fixtures;\n\nfn main() {\n    let _ = fixtures::seed();\n}\n",
+    );
+    write_file(
+        tmp.path(),
+        "benches/throughput/fixtures.rs",
+        "pub(crate) fn seed() -> u32 {\n    parent_scope_demo::answer()\n}\n",
+    );
+    write_file(
+        tmp.path(),
+        "examples/demo/main.rs",
+        "mod setup;\n\nfn main() {\n    let _ = setup::value();\n}\n",
+    );
+    write_file(
+        tmp.path(),
+        "examples/demo/setup.rs",
+        "pub(crate) fn value() -> u32 {\n    parent_scope_demo::answer()\n}\n",
+    );
+
+    let (passed, json) = check_json(tmp.path(), &["--quick"]);
+    assert!(
+        passed,
+        "test/bench/example parent modules with helpers should pass: {json:#}"
+    );
+
+    // Adding logic to a production parent module must still fail.
+    write_file(
+        tmp.path(),
+        "src/domain.rs",
+        "mod leaf;\n\npub fn answer() -> u32 {\n    leaf::value()\n}\n",
+    );
+    write_file(
+        tmp.path(),
+        "src/domain/leaf.rs",
+        "pub(crate) fn value() -> u32 {\n    42\n}\n",
+    );
+
+    let (passed, json) = check_json(tmp.path(), &["--quick"]);
+    assert!(!passed, "production parent module with logic must fail");
+    let rules = diagnostic_rules(&json);
+    assert!(
+        rules.contains(&"ast.logic-free-parent".to_owned()),
+        "expected ast.logic-free-parent in {rules:?}"
+    );
+}
+
+#[test]
+fn large_file_hints_count_only_production_lines_in_src() {
+    let tmp = TempDir::new().expect("tempdir");
+    init_clean_single_crate(tmp.path(), "large_hint_demo");
+
+    write_file(
+        tmp.path(),
+        "src/lib.rs",
+        "mod big_prod;\nmod small_with_big_tests;\n\npub use big_prod::prod_value;\npub use small_with_big_tests::small_value;\n",
+    );
+
+    // Small production file with a huge inline #[cfg(test)] block (>500 total, <20 prod lines).
+    let mut small_src =
+        String::from("pub fn small_value() -> u32 {\n    1\n}\n\n#[cfg(test)]\nmod tests {\n");
+    for idx in 0..520 {
+        writeln!(small_src, "    // test filler {idx}").expect("write test filler");
+    }
+    small_src.push_str(
+        "    #[test]\n    fn ok() {\n        assert_eq!(super::small_value(), 1);\n    }\n}\n",
+    );
+    write_file(tmp.path(), "src/small_with_big_tests.rs", &small_src);
+
+    // Large production file (>500 prod lines) plus a #[cfg(test)] block whose lines must be excluded.
+    let mut big_src = String::from("pub fn prod_value() -> u32 {\n    2\n}\n");
+    for idx in 0..505 {
+        writeln!(big_src, "// prod filler {idx}").expect("write prod filler");
+    }
+    big_src.push_str("\n#[cfg(test)]\nmod tests {\n");
+    for idx in 0..50 {
+        writeln!(big_src, "    // excluded test line {idx}").expect("write excluded test line");
+    }
+    big_src.push_str(
+        "    #[test]\n    fn ok() {\n        assert_eq!(super::prod_value(), 2);\n    }\n}\n",
+    );
+    let big_total_lines = big_src.lines().count() as u64;
+    write_file(tmp.path(), "src/big_prod.rs", &big_src);
+
+    // Large files in tests/, benches/, and examples/ must all be ignored.
+    let mut big_test = String::from("#[test]\nfn integration_ok() {}\n");
+    for idx in 0..520 {
+        writeln!(big_test, "// integration filler {idx}").expect("write filler");
+    }
+    write_file(tmp.path(), "tests/integration.rs", &big_test);
+
+    let mut big_bench = String::from("fn main() {}\n");
+    for idx in 0..520 {
+        writeln!(big_bench, "// bench filler {idx}").expect("write filler");
+    }
+    write_file(tmp.path(), "benches/throughput.rs", &big_bench);
+
+    let mut big_example = String::from("fn main() {}\n");
+    for idx in 0..520 {
+        writeln!(big_example, "// example filler {idx}").expect("write filler");
+    }
+    write_file(tmp.path(), "examples/demo.rs", &big_example);
+
+    let (passed, json) = check_json(tmp.path(), &["--quick"]);
+    assert!(passed, "large-file hints are non-blocking: {json:#}");
+
+    let large_files = json["large_files"].as_array().expect("large_files");
+    assert_eq!(
+        large_files.len(),
+        1,
+        "only src/big_prod.rs should be reported: {large_files:?}"
+    );
+    assert_eq!(large_files[0]["path"].as_str(), Some("src/big_prod.rs"));
+    let reported_lines = large_files[0]["lines"].as_u64().expect("lines");
+    assert!(
+        reported_lines > 500 && reported_lines < big_total_lines - 40,
+        "expected production-only line count between 501 and {}, got {reported_lines}",
+        big_total_lines - 40
+    );
+}
+
+fn seed_async_required_passing_crates(root: &Path) {
+    write_file(
+        root,
+        "crates/sync-adapter/Cargo.toml",
+        r#"[package]
+name = "sync-adapter"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+normal-dep-helper = { path = "../normal-dep-helper" }
+
+[dev-dependencies]
+test-support = { path = "../test-support" }
+publishable-helper = { path = "../publishable-helper" }
+bin-helper = { path = "../bin-helper" }
+"#,
+    );
+    write_file(
+        root,
+        "crates/sync-adapter/src/lib.rs",
+        "use std::task::Poll;\n\npub fn ready_value() -> impl Future<Output = u32> {\n    std::future::poll_fn(|_cx| Poll::Ready(42))\n}\n",
+    );
+
+    write_file(
+        root,
+        "crates/async-declared/Cargo.toml",
+        "[package]\nname = \"async-declared\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[package.metadata.rust-style-guide]\nprofiles = [\"async\"]\n",
+    );
+    write_file(
+        root,
+        "crates/async-declared/src/lib.rs",
+        "pub async fn work() -> u32 {\n    async { 1 }.await\n}\n",
+    );
+
+    write_file(
+        root,
+        "crates/test-support/Cargo.toml",
+        "[package]\nname = \"test-support\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+    );
+    write_file(
+        root,
+        "crates/test-support/src/lib.rs",
+        "pub async fn helper() -> u32 {\n    async { 7 }.await\n}\n",
+    );
+
+    write_file(
+        root,
+        "crates/async-in-tests-only/Cargo.toml",
+        "[package]\nname = \"async-in-tests-only\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+    );
+    write_file(
+        root,
+        "crates/async-in-tests-only/src/lib.rs",
+        "pub fn sync_fn() -> u32 {\n    1\n}\n\n#[cfg(test)]\nmod tests {\n    async fn unit_async_helper() -> u32 {\n        super::sync_fn()\n    }\n\n    #[test]\n    fn check_helper_compiles() {\n        let _fut = unit_async_helper();\n    }\n}\n",
+    );
+    write_file(
+        root,
+        "crates/async-in-tests-only/tests/integration.rs",
+        "async fn int_helper() -> u32 {\n    1\n}\n\n#[test]\nfn ok() {\n    let _fut = int_helper();\n}\n",
+    );
+}
+
+fn seed_async_required_failing_crates(root: &Path) {
+    let simple_async_crates = [
+        (
+            "missing-async-fn",
+            true,
+            "pub async fn oops() -> u32 {\n    async { 1 }.await\n}\n",
+        ),
+        (
+            "missing-async-block",
+            true,
+            "pub fn oops() -> impl Future<Output = u32> {\n    async { 1 }\n}\n",
+        ),
+        (
+            "publishable-helper",
+            false,
+            "pub async fn helper() -> u32 {\n    async { 1 }.await\n}\n",
+        ),
+        (
+            "normal-dep-helper",
+            true,
+            "pub async fn helper() -> u32 {\n    async { 1 }.await\n}\n",
+        ),
+        (
+            "unused-helper",
+            true,
+            "pub async fn helper() -> u32 {\n    async { 1 }.await\n}\n",
+        ),
+    ];
+    for (name, publish_false, src) in simple_async_crates {
+        let publish_line = if publish_false {
+            "publish = false\n"
+        } else {
+            ""
+        };
+        write_file(
+            root,
+            &format!("crates/{name}/Cargo.toml"),
+            &format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n{publish_line}"
+            ),
+        );
+        write_file(root, &format!("crates/{name}/src/lib.rs"), src);
+    }
+
+    write_file(
+        root,
+        "crates/bin-helper/Cargo.toml",
+        "[package]\nname = \"bin-helper\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+    );
+    write_file(
+        root,
+        "crates/bin-helper/src/lib.rs",
+        "mod runner;\n\npub use runner::helper;\n",
+    );
+    write_file(
+        root,
+        "crates/bin-helper/src/runner.rs",
+        "pub async fn helper() -> u32 {\n    async { 1 }.await\n}\n",
+    );
+    write_file(root, "crates/bin-helper/src/main.rs", "fn main() {}\n");
+}
+
+#[test]
+fn profile_async_required_enforces_binary_boundary_and_test_support_exemption() {
+    let tmp = TempDir::new().expect("tempdir");
+
+    write_file(
+        tmp.path(),
+        "Cargo.toml",
+        r#"[workspace]
+resolver = "3"
+members = [
+    "crates/sync-adapter",
+    "crates/async-declared",
+    "crates/missing-async-fn",
+    "crates/missing-async-block",
+    "crates/test-support",
+    "crates/async-in-tests-only",
+    "crates/publishable-helper",
+    "crates/bin-helper",
+    "crates/normal-dep-helper",
+    "crates/unused-helper",
+]
+"#,
+    );
+    seed_async_required_passing_crates(tmp.path());
+    seed_async_required_failing_crates(tmp.path());
+
+    let init = run_rsg(tmp.path(), &["init"]);
+    assert!(
+        init.status.success(),
+        "init failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+
+    let (passed, json) = check_json(tmp.path(), &["--quick"]);
+    assert!(!passed, "expected profile.async-required failures");
+
+    let mut flagged_crates: Vec<String> = json["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .filter(|diag| diag["rule"] == "profile.async-required")
+        .map(|diag| diag["crate_name"].as_str().expect("crate_name").to_owned())
+        .collect();
+    flagged_crates.sort();
+
+    assert_eq!(
+        flagged_crates,
+        vec![
+            "bin-helper",
+            "missing-async-block",
+            "missing-async-fn",
+            "normal-dep-helper",
+            "publishable-helper",
+            "unused-helper",
+        ],
+        "unexpected profile.async-required set; full diagnostics: {:#}",
+        json["diagnostics"]
+    );
+}
+
+fn assert_crate_root_suppression_rejected(dir: &Path, rel_path: &str, content: &str) {
+    write_file(dir, rel_path, content);
+    let (passed, json) = check_json(dir, &["--quick", "--fail-fast"]);
+    assert!(!passed, "expected `{rel_path}` suppression to be rejected");
+    assert!(
+        diagnostic_rules(&json).contains(&"ast.crate-root-suppression".to_owned()),
+        "expected ast.crate-root-suppression for `{rel_path}`: {json:#}"
+    );
+}
+
+#[test]
+fn crate_root_suppression_allows_reasoned_disallowed_methods_expect_on_test_bench_example_roots() {
+    let tmp = TempDir::new().expect("tempdir");
+    write_file(
+        tmp.path(),
+        "Cargo.toml",
+        "[package]\nname = \"async_carveout_demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+    );
+    write_file(
+        tmp.path(),
+        "src/lib.rs",
+        "pub async fn work() -> u32 {\n    async { 1 }.await\n}\n",
+    );
+    let init = run_rsg(tmp.path(), &["init", "--profile", "async"]);
+    assert!(
+        init.status.success(),
+        "init failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+
+    let valid_test_root = "#![expect(clippy::disallowed_methods, reason = \"test harness uses blocking fs\")]\n\n#[test]\nfn reads_manifest() {\n    let _ = std::fs::metadata(\"Cargo.toml\");\n}\n";
+    write_file(tmp.path(), "tests/integration.rs", valid_test_root);
+    write_file(
+        tmp.path(),
+        "benches/throughput.rs",
+        "#![expect(clippy::disallowed_methods, reason = \"bench setup uses blocking fs\")]\n\nfn main() {\n    let _ = std::fs::metadata(\"Cargo.toml\");\n}\n",
+    );
+    write_file(
+        tmp.path(),
+        "examples/demo.rs",
+        "#![expect(clippy::disallowed_methods, reason = \"example setup uses blocking fs\")]\n\nfn main() {\n    let _ = std::fs::metadata(\"Cargo.toml\");\n}\n",
+    );
+
+    let (passed, json) = check_json(tmp.path(), &["--quick"]);
+    assert!(
+        passed,
+        "reasoned disallowed_methods expect on test/bench/example roots must pass: {json:#}"
+    );
+    assert_eq!(json["suppressions"]["production"], serde_json::json!([]));
+    let test_sups = json["suppressions"]["test"]
+        .as_array()
+        .expect("test suppressions");
+    assert_eq!(
+        test_sups.len(),
+        3,
+        "expected all 3 test/bench/example root suppressions in Stage 6 audit: {test_sups:#?}"
+    );
+    for sup in test_sups {
+        assert_eq!(sup["kind"].as_str(), Some("expect"));
+        assert_eq!(
+            sup["lints"],
+            serde_json::json!(["clippy::disallowed_methods"])
+        );
+    }
+
+    for bad_test_root in [
+        "#![expect(clippy::disallowed_methods)]\n\n#[test]\nfn reads_manifest() {\n    let _ = std::fs::metadata(\"Cargo.toml\");\n}\n",
+        "#![allow(clippy::disallowed_methods, reason = \"allow is forbidden\")]\n\n#[test]\nfn reads_manifest() {\n    let _ = std::fs::metadata(\"Cargo.toml\");\n}\n",
+        "#![expect(clippy::disallowed_methods, dead_code, reason = \"mixed lints\")]\n\n#[test]\nfn reads_manifest() {\n    let _ = std::fs::metadata(\"Cargo.toml\");\n}\n",
+    ] {
+        assert_crate_root_suppression_rejected(tmp.path(), "tests/integration.rs", bad_test_root);
+    }
+
+    write_file(tmp.path(), "tests/integration.rs", valid_test_root);
+    let lib_src = std::fs::read_to_string(tmp.path().join("src/lib.rs")).expect("read lib.rs");
+    assert_crate_root_suppression_rejected(
+        tmp.path(),
+        "src/lib.rs",
+        &format!(
+            "#![expect(clippy::disallowed_methods, reason = \"prod root must still be rejected\")]\n{lib_src}"
+        ),
+    );
+}

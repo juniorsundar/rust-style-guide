@@ -1,13 +1,18 @@
 //! Pure-Rust `syn` AST guardrails and deterministic suppression audit for `cargo rsg check`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
+use std::path::PathBuf;
 
 use syn::meta::ParseNestedMeta;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
-use syn::{Attribute, File, ImplItemFn, Item, ItemFn, ItemMacro, ItemMod, Lit, Meta, Path};
+use syn::{
+    Attribute, ExprAsync, File, ImplItem, ImplItemFn, Item, ItemFn, ItemMacro, ItemMod, Lit, Meta,
+    Path, TraitItem, TraitItemFn,
+};
 
+use crate::baselines::Profile;
 use crate::check::source::{SourceFileEntry, TargetRootKind};
 use crate::check::types::{
     CheckError, Diagnostic, LargeFileHint, Severity, SuppressionAudit, SuppressionEntry,
@@ -30,6 +35,7 @@ const BANNED_LINT_GROUPS: &[&str] = &[
 pub(crate) fn check_ast_and_audit(
     ws: &WorkspaceInfo,
     files: &[SourceFileEntry],
+    test_support_crates: &HashSet<String>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(SuppressionAudit, Vec<LargeFileHint>), CheckError> {
     let allow_ignored: HashSet<&str> = ws
@@ -38,9 +44,9 @@ pub(crate) fn check_ast_and_audit(
         .iter()
         .map(String::as_str)
         .collect();
-
     let mut audit = SuppressionAudit::default();
     let mut large_files = Vec::new();
+    let mut first_async_sites: BTreeMap<String, (PathBuf, usize)> = BTreeMap::new();
 
     for entry in files {
         let content = fs::read_to_string(&entry.abs_path).map_err(|source| CheckError::Io {
@@ -68,13 +74,15 @@ pub(crate) fn check_ast_and_audit(
             continue;
         }
 
-        let line_count = content.lines().count();
-        if line_count > LARGE_FILE_LINE_THRESHOLD {
-            large_files.push(LargeFileHint {
-                path: entry.rel_path.clone(),
-                crate_name: entry.crate_name.clone(),
-                lines: line_count,
-            });
+        if !entry.is_test_tree {
+            let line_count = count_production_lines(&content, &syntax);
+            if line_count > LARGE_FILE_LINE_THRESHOLD {
+                large_files.push(LargeFileHint {
+                    path: entry.rel_path.clone(),
+                    crate_name: entry.crate_name.clone(),
+                    lines: line_count,
+                });
+            }
         }
 
         check_logic_free_parent(entry, &syntax, diagnostics);
@@ -88,9 +96,12 @@ pub(crate) fn check_ast_and_audit(
             mod_path: Vec::new(),
             diagnostics,
             audit: &mut audit,
+            first_async_sites: &mut first_async_sites,
         };
         visitor.visit_file(&syntax);
     }
+
+    emit_async_profile_diagnostics(ws, test_support_crates, first_async_sites, diagnostics);
 
     audit.production.sort();
     audit.test.sort();
@@ -98,12 +109,49 @@ pub(crate) fn check_ast_and_audit(
     Ok((audit, large_files))
 }
 
+fn emit_async_profile_diagnostics(
+    ws: &WorkspaceInfo,
+    test_support_crates: &HashSet<String>,
+    first_async_sites: BTreeMap<String, (PathBuf, usize)>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let crates_requiring_async_profile: HashSet<&str> = ws
+        .members
+        .iter()
+        .filter(|member| {
+            !member.is_exempt
+                && !member.profiles.contains(&Profile::Async)
+                && !test_support_crates.contains(&member.name)
+        })
+        .map(|member| member.name.as_str())
+        .collect();
+
+    for (crate_name, (path, line)) in first_async_sites {
+        if crates_requiring_async_profile.contains(crate_name.as_str()) {
+            diagnostics.push(Diagnostic {
+                rule: "profile.async-required".to_owned(),
+                severity: Severity::Error,
+                path: Some(path),
+                line: Some(line),
+                crate_name: Some(crate_name.clone()),
+                message: format!(
+                    "crate `{crate_name}` uses `async fn` or `async` blocks in production source without declaring the `async` Domain Profile"
+                ),
+                help: Some(
+                    "Add `\"async\"` to `[package.metadata.rust-style-guide].profiles` and run `cargo rsg sync`, or keep the crate synchronous."
+                        .to_owned(),
+                ),
+            });
+        }
+    }
+}
+
 fn check_logic_free_parent(
     entry: &SourceFileEntry,
     syntax: &File,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    if entry.target_root == TargetRootKind::ProcMacro {
+    if entry.is_test_tree || entry.target_root == TargetRootKind::ProcMacro {
         return;
     }
 
@@ -160,6 +208,9 @@ fn check_crate_root_suppressions(
         let mut parsed = Vec::new();
         extract_suppressions(attr, false, &mut parsed);
         for sup in parsed {
+            if is_allowed_test_root_suppression(entry, &sup) {
+                continue;
+            }
             let kind = match sup.kind {
                 SuppressionKind::Expect => "expect",
                 SuppressionKind::Allow => "allow",
@@ -180,6 +231,92 @@ fn check_crate_root_suppressions(
                 ),
             });
         }
+    }
+}
+
+fn is_allowed_test_root_suppression(entry: &SourceFileEntry, sup: &ParsedSuppression) -> bool {
+    entry.target_root == TargetRootKind::TestBenchExample
+        && sup.kind == SuppressionKind::Expect
+        && sup.lints.len() == 1
+        && sup.lints[0] == "clippy::disallowed_methods"
+        && sup
+            .reason
+            .as_deref()
+            .is_some_and(|reason| !reason.trim().is_empty())
+}
+
+fn count_production_lines(content: &str, syntax: &File) -> usize {
+    let total_lines = content.lines().count();
+    if total_lines == 0 {
+        return 0;
+    }
+
+    let mut collector = CfgTestSpanCollector { spans: Vec::new() };
+    collector.visit_file(syntax);
+
+    if collector.spans.is_empty() {
+        return total_lines;
+    }
+
+    let mut excluded = vec![false; total_lines];
+    for (start_line, end_line) in collector.spans {
+        let start = start_line.saturating_sub(1).min(total_lines);
+        let end = end_line.min(total_lines);
+        for slot in excluded.get_mut(start..end).into_iter().flatten() {
+            *slot = true;
+        }
+    }
+
+    excluded
+        .into_iter()
+        .filter(|is_excluded| !is_excluded)
+        .count()
+}
+
+struct CfgTestSpanCollector {
+    spans: Vec<(usize, usize)>,
+}
+
+impl<'ast> Visit<'ast> for CfgTestSpanCollector {
+    fn visit_item(&mut self, item: &'ast Item) {
+        if item_attrs(item).is_some_and(attrs_have_cfg_test) {
+            let span = item.span();
+            self.spans.push((span.start().line, span.end().line));
+            return;
+        }
+        visit::visit_item(self, item);
+    }
+
+    fn visit_impl_item(&mut self, item: &'ast ImplItem) {
+        let attrs = match item {
+            ImplItem::Const(node) => Some(node.attrs.as_slice()),
+            ImplItem::Fn(node) => Some(node.attrs.as_slice()),
+            ImplItem::Type(node) => Some(node.attrs.as_slice()),
+            ImplItem::Macro(node) => Some(node.attrs.as_slice()),
+            _ => None,
+        };
+        if attrs.is_some_and(attrs_have_cfg_test) {
+            let span = item.span();
+            self.spans.push((span.start().line, span.end().line));
+            return;
+        }
+        visit::visit_impl_item(self, item);
+    }
+
+    fn visit_trait_item(&mut self, item: &'ast TraitItem) {
+        let attrs = match item {
+            TraitItem::Const(node) => Some(node.attrs.as_slice()),
+            TraitItem::Fn(node) => Some(node.attrs.as_slice()),
+            TraitItem::Type(node) => Some(node.attrs.as_slice()),
+            TraitItem::Macro(node) => Some(node.attrs.as_slice()),
+            _ => None,
+        };
+        if attrs.is_some_and(attrs_have_cfg_test) {
+            let span = item.span();
+            self.spans.push((span.start().line, span.end().line));
+            return;
+        }
+        visit::visit_trait_item(self, item);
     }
 }
 
@@ -214,9 +351,18 @@ struct AstVisitor<'a> {
     mod_path: Vec<String>,
     diagnostics: &'a mut Vec<Diagnostic>,
     audit: &'a mut SuppressionAudit,
+    first_async_sites: &'a mut BTreeMap<String, (PathBuf, usize)>,
 }
 
 impl AstVisitor<'_> {
+    fn record_production_async(&mut self, line: usize) {
+        if self.in_test_scope {
+            return;
+        }
+        self.first_async_sites
+            .entry(self.entry.crate_name.clone())
+            .or_insert_with(|| (self.entry.rel_path.clone(), line));
+    }
     fn record_attribute(&mut self, attr: &Attribute) {
         let mut parsed = Vec::new();
         extract_suppressions(attr, false, &mut parsed);
@@ -329,6 +475,9 @@ impl<'ast> Visit<'ast> for AstVisitor<'_> {
         if attrs_have_feature_gate(&item_fn.attrs) {
             self.in_feature_gate = true;
         }
+        if let Some(asyncness) = &item_fn.sig.asyncness {
+            self.record_production_async(asyncness.span.start().line);
+        }
         self.check_ignore_attr(&item_fn.sig.ident.to_string(), &item_fn.attrs);
         visit::visit_item_fn(self, item_fn);
         self.in_test_scope = prev_test;
@@ -344,10 +493,40 @@ impl<'ast> Visit<'ast> for AstVisitor<'_> {
         if attrs_have_feature_gate(&item_fn.attrs) {
             self.in_feature_gate = true;
         }
+        if let Some(asyncness) = &item_fn.sig.asyncness {
+            self.record_production_async(asyncness.span.start().line);
+        }
         self.check_ignore_attr(&item_fn.sig.ident.to_string(), &item_fn.attrs);
         visit::visit_impl_item_fn(self, item_fn);
         self.in_test_scope = prev_test;
         self.in_feature_gate = prev_feature;
+    }
+
+    fn visit_trait_item_fn(&mut self, item_fn: &'ast TraitItemFn) {
+        let prev_test = self.in_test_scope;
+        let prev_feature = self.in_feature_gate;
+        if attrs_have_cfg_test(&item_fn.attrs) || attrs_have_test_attr(&item_fn.attrs) {
+            self.in_test_scope = true;
+        }
+        if attrs_have_feature_gate(&item_fn.attrs) {
+            self.in_feature_gate = true;
+        }
+        if let Some(asyncness) = &item_fn.sig.asyncness {
+            self.record_production_async(asyncness.span.start().line);
+        }
+        visit::visit_trait_item_fn(self, item_fn);
+        self.in_test_scope = prev_test;
+        self.in_feature_gate = prev_feature;
+    }
+
+    fn visit_expr_async(&mut self, expr_async: &'ast ExprAsync) {
+        let prev_test = self.in_test_scope;
+        if attrs_have_cfg_test(&expr_async.attrs) {
+            self.in_test_scope = true;
+        }
+        self.record_production_async(expr_async.async_token.span.start().line);
+        visit::visit_expr_async(self, expr_async);
+        self.in_test_scope = prev_test;
     }
 
     fn visit_item(&mut self, item: &'ast Item) {
@@ -514,6 +693,9 @@ fn parse_cfg_attr_suppressions(
 fn meta_contains_ident(meta: &ParseNestedMeta<'_>, target: &str) -> bool {
     if meta.path.is_ident(target) {
         return true;
+    }
+    if meta.path.is_ident("not") {
+        return false;
     }
     let mut found = false;
     if meta
