@@ -5,6 +5,7 @@ mod check_ast_naming_audit;
 mod check_cfg_attr_suppressions;
 mod check_config_manifest;
 mod check_custom_sources;
+mod check_deny_and_clippy_checks;
 mod check_exempt_ratchet;
 mod check_module_reachability;
 mod check_pipeline;

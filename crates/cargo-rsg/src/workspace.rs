@@ -73,6 +73,36 @@ pub struct WorkspaceMetadata {
     pub allow_ignored_tests: Vec<String>,
     /// Project-local additive Clippy overrides.
     pub clippy: ClippyMetadataOverrides,
+    /// Additional declarative `cargo clippy` passes run in Stage 3 (full check and `--ci`).
+    pub clippy_checks: Vec<ClippyCheck>,
+}
+
+/// A declarative `cargo clippy` check entry configured in `rust-style-guide` metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case", default)]
+pub struct ClippyCheck {
+    /// Optional workspace member package name; omitted means workspace-wide.
+    pub package: Option<String>,
+    /// Whether to pass `--all-targets` (defaults to `true`).
+    pub all_targets: bool,
+    /// Whether to pass `--no-default-features` (defaults to `false`).
+    pub no_default_features: bool,
+    /// Whether to pass `--all-features` (defaults to `false`).
+    pub all_features: bool,
+    /// Explicit Cargo features to enable via `--features` (defaults to empty).
+    pub features: Vec<String>,
+}
+
+impl Default for ClippyCheck {
+    fn default() -> Self {
+        Self {
+            package: None,
+            all_targets: true,
+            no_default_features: false,
+            all_features: false,
+            features: Vec::new(),
+        }
+    }
 }
 
 /// A ratcheting exemption entry for a legacy workspace member.

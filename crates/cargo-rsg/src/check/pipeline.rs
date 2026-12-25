@@ -1,13 +1,17 @@
 //! Subprocess stage runners for `cargo rsg check` (fmt, clippy, doc, test, and CI tools).
 
+use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 use std::process::Command;
 
-use crate::baselines::Profile;
+use crate::baselines::{Profile, profile_baseline};
 use crate::check::types::{CheckError, Diagnostic, Severity, StageResult, StageStatus};
-use crate::workspace::WorkspaceInfo;
+use crate::reconcile::rel_to_root;
+use crate::workspace::{ClippyCheck, MemberCrate, WorkspaceInfo};
+
+const DENY_CHECK_SECTIONS: [&str; 4] = ["advisories", "bans", "licenses", "sources"];
 
 /// Run Stage 2 (`cargo fmt --all --check`, or scoped to non-exempt packages when ratcheting).
 pub(crate) fn run_fmt_stage(ws: &WorkspaceInfo, diagnostics: &mut Vec<Diagnostic>) -> StageResult {
@@ -67,9 +71,10 @@ pub(crate) fn run_fmt_stage(ws: &WorkspaceInfo, diagnostics: &mut Vec<Diagnostic
     }
 }
 
-/// Run Stage 3 (`cargo clippy` plus library feature-matrix compilation checks).
+/// Run Stage 3 (`cargo clippy`, declarative `clippy-checks`, and profile feature-matrix checks).
 pub(crate) fn run_clippy_stage(
     ws: &WorkspaceInfo,
+    quick: bool,
     locked: bool,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(StageResult, bool), CheckError> {
@@ -109,31 +114,12 @@ pub(crate) fn run_clippy_stage(
         }
     }
 
-    for member in &ws.members {
-        if member.is_exempt || !member.profiles.contains(&Profile::Library) {
-            continue;
+    if !quick {
+        if run_declarative_clippy_checks(ws, locked, diagnostics) {
+            failed = true;
         }
-        if !has_cargo_features(&member.manifest_path)? {
-            continue;
-        }
-        for feature_flag in ["--no-default-features", "--all-features"] {
-            let mut check_args = vec!["check", "-p", member.name.as_str(), feature_flag];
-            if locked {
-                check_args.push("--locked");
-            }
-            if let ToolOutcome::Failed(output) =
-                run_tool(&ws.workspace_root, "cargo", &check_args, &[])
-            {
-                failed = true;
-                diagnostics.push(stage_diagnostic(
-                    "pipeline.feature-matrix",
-                    format!(
-                        "library feature-matrix check `{feature_flag}` failed for crate `{}`: {output}",
-                        member.name
-                    ),
-                    "Ensure library crates compile cleanly under both --no-default-features and --all-features.",
-                ));
-            }
+        if run_profile_feature_matrix_checks(ws, locked, diagnostics)? {
+            failed = true;
         }
     }
 
@@ -152,6 +138,75 @@ pub(crate) fn run_clippy_stage(
         },
     };
     Ok((result, failed))
+}
+
+fn run_profile_feature_matrix_checks(
+    ws: &WorkspaceInfo,
+    locked: bool,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<bool, CheckError> {
+    let mut failed = false;
+    let has_exempt = has_exempt_members(ws);
+
+    for member in &ws.members {
+        if member.is_exempt || !requires_feature_matrix_check(member)? {
+            continue;
+        }
+        if !has_cargo_features(&member.manifest_path)? {
+            continue;
+        }
+        for feature_flag in ["--no-default-features", "--all-features"] {
+            let mut clippy_args = vec!["clippy", "-p", member.name.as_str()];
+            if has_exempt {
+                clippy_args.push("--no-deps");
+            }
+            clippy_args.push(feature_flag);
+            if locked {
+                clippy_args.push("--locked");
+            }
+            clippy_args.extend(["--", "-D", "warnings"]);
+
+            match run_tool(&ws.workspace_root, "cargo", &clippy_args, &[]) {
+                ToolOutcome::Passed => {}
+                ToolOutcome::Failed(output) => {
+                    failed = true;
+                    diagnostics.push(Diagnostic {
+                        rule: "pipeline.feature-matrix".to_owned(),
+                        severity: Severity::Error,
+                        path: None,
+                        line: None,
+                        crate_name: Some(member.name.clone()),
+                        message: format!(
+                            "profile feature-matrix Clippy check `{feature_flag}` failed for crate `{}`: {output}",
+                            member.name
+                        ),
+                        help: Some(
+                            "Ensure crates with feature-matrix checks pass Clippy with `-D warnings` under both --no-default-features and --all-features.".to_owned(),
+                        ),
+                    });
+                }
+                ToolOutcome::Missing => {
+                    failed = true;
+                    diagnostics.push(stage_diagnostic(
+                        "pipeline.feature-matrix",
+                        "cargo binary was unavailable on PATH".to_owned(),
+                        "Ensure Cargo and Clippy are installed on PATH.",
+                    ));
+                }
+            }
+        }
+    }
+
+    Ok(failed)
+}
+
+fn requires_feature_matrix_check(member: &MemberCrate) -> Result<bool, CheckError> {
+    for profile in &member.profiles {
+        if profile_baseline(*profile)?.feature_matrix_check {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Run Stage 4 (`RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items`).
@@ -267,35 +322,14 @@ pub(crate) fn run_ci_tools_stage(
     diagnostics: &mut Vec<Diagnostic>,
     advisory_notes: &mut Vec<String>,
 ) -> Result<StageResult, CheckError> {
-    let mut failed = false;
-
-    if ws.workspace_root.join("deny.toml").is_file() {
-        match run_tool(&ws.workspace_root, "cargo-deny", &["check"], &[]) {
-            ToolOutcome::Passed => {}
-            ToolOutcome::Failed(output) => {
-                failed = true;
-                diagnostics.push(stage_diagnostic(
-                    "pipeline.cargo-deny",
-                    format!("cargo-deny check failed: {output}"),
-                    "Resolve dependency policy issues reported by cargo-deny.",
-                ));
-            }
-            ToolOutcome::Missing => {
-                failed = true;
-                diagnostics.push(stage_diagnostic(
-                    "pipeline.cargo-deny",
-                    "cargo-deny is required when deny.toml exists in --ci mode".to_owned(),
-                    "Install cargo-deny and ensure it is on PATH.",
-                ));
-            }
-        }
-    }
+    let mut failed = run_deny_checks(ws, diagnostics)?;
 
     if run_semver_checks(ws, diagnostics)? {
         failed = true;
     }
 
-    match run_tool(&ws.workspace_root, "cargo-machete", &[], &[]) {
+    let no_args: [&str; 0] = [];
+    match run_tool(&ws.workspace_root, "cargo-machete", &no_args, &[]) {
         ToolOutcome::Passed => {
             advisory_notes.push("cargo-machete passed (advisory)".to_owned());
         }
@@ -321,6 +355,188 @@ pub(crate) fn run_ci_tools_stage(
             None
         },
     })
+}
+
+fn run_deny_checks(
+    ws: &WorkspaceInfo,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<bool, CheckError> {
+    let mut failed = false;
+    let mut deny_missing = false;
+
+    if ws.workspace_root.join("deny.toml").is_file() {
+        run_root_deny_check(ws, diagnostics, &mut failed, &mut deny_missing);
+    }
+
+    for member in &ws.members {
+        if member.is_exempt || member.root_dir == ws.workspace_root {
+            continue;
+        }
+        let deny_path = member.root_dir.join("deny.toml");
+        if !deny_path.is_file() {
+            continue;
+        }
+        run_member_deny_check(
+            ws,
+            member,
+            &deny_path,
+            diagnostics,
+            &mut failed,
+            &mut deny_missing,
+        )?;
+    }
+
+    Ok(failed)
+}
+
+fn run_root_deny_check(
+    ws: &WorkspaceInfo,
+    diagnostics: &mut Vec<Diagnostic>,
+    failed: &mut bool,
+    deny_missing: &mut bool,
+) {
+    match run_tool(&ws.workspace_root, "cargo-deny", &["check"], &[]) {
+        ToolOutcome::Passed => {}
+        ToolOutcome::Failed(output) => {
+            *failed = true;
+            diagnostics.push(stage_diagnostic(
+                "pipeline.cargo-deny",
+                format!("cargo-deny check failed: {output}"),
+                "Resolve dependency policy issues reported by cargo-deny.",
+            ));
+        }
+        ToolOutcome::Missing => {
+            *failed = true;
+            *deny_missing = true;
+            diagnostics.push(stage_diagnostic(
+                "pipeline.cargo-deny",
+                "cargo-deny is required when deny.toml exists in --ci mode".to_owned(),
+                "Install cargo-deny and ensure it is on PATH.",
+            ));
+        }
+    }
+}
+
+fn run_member_deny_check(
+    ws: &WorkspaceInfo,
+    member: &MemberCrate,
+    deny_path: &Path,
+    diagnostics: &mut Vec<Diagnostic>,
+    failed: &mut bool,
+    deny_missing: &mut bool,
+) -> Result<(), CheckError> {
+    let rel_deny = rel_to_root(&ws.workspace_root, deny_path);
+    let Some(sections) = parse_member_deny_sections(member, deny_path, &rel_deny, diagnostics)?
+    else {
+        *failed = true;
+        return Ok(());
+    };
+
+    if *deny_missing {
+        return Ok(());
+    }
+
+    let rel_manifest = rel_to_root(&ws.workspace_root, &member.manifest_path);
+    let mut args: Vec<OsString> = vec![
+        OsString::from("--manifest-path"),
+        rel_manifest.into_os_string(),
+        OsString::from("--config"),
+        rel_deny.clone().into_os_string(),
+        OsString::from("check"),
+    ];
+    args.extend(sections.iter().map(OsString::from));
+
+    match run_tool(&ws.workspace_root, "cargo-deny", &args, &[]) {
+        ToolOutcome::Passed => {}
+        ToolOutcome::Failed(output) => {
+            *failed = true;
+            diagnostics.push(Diagnostic {
+                rule: "pipeline.cargo-deny".to_owned(),
+                severity: Severity::Error,
+                path: Some(rel_deny),
+                line: None,
+                crate_name: Some(member.name.clone()),
+                message: format!(
+                    "crate-local cargo-deny check ({}) failed for crate `{}`: {output}",
+                    sections.join(", "),
+                    member.name
+                ),
+                help: Some("Resolve dependency policy issues reported by cargo-deny.".to_owned()),
+            });
+        }
+        ToolOutcome::Missing => {
+            *failed = true;
+            *deny_missing = true;
+            diagnostics.push(Diagnostic {
+                rule: "pipeline.cargo-deny".to_owned(),
+                severity: Severity::Error,
+                path: Some(rel_deny),
+                line: None,
+                crate_name: Some(member.name.clone()),
+                message: "cargo-deny is required when deny.toml exists in --ci mode".to_owned(),
+                help: Some("Install cargo-deny and ensure it is on PATH.".to_owned()),
+            });
+        }
+    }
+
+    Ok(())
+}
+
+fn parse_member_deny_sections(
+    member: &MemberCrate,
+    deny_path: &Path,
+    rel_deny: &Path,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<Option<Vec<&'static str>>, CheckError> {
+    let content = fs::read_to_string(deny_path).map_err(|source| CheckError::Io {
+        path: deny_path.to_path_buf(),
+        source,
+    })?;
+
+    let parsed: toml::Value = match toml::from_str(&content) {
+        Ok(val) => val,
+        Err(err) => {
+            diagnostics.push(Diagnostic {
+                rule: "pipeline.cargo-deny".to_owned(),
+                severity: Severity::Error,
+                path: Some(rel_deny.to_path_buf()),
+                line: None,
+                crate_name: Some(member.name.clone()),
+                message: format!(
+                    "invalid crate-local deny.toml for crate `{}`: {err}",
+                    member.name
+                ),
+                help: Some("Fix the TOML syntax in the crate-local deny.toml.".to_owned()),
+            });
+            return Ok(None);
+        }
+    };
+
+    let sections: Vec<&'static str> = DENY_CHECK_SECTIONS
+        .iter()
+        .copied()
+        .filter(|section| parsed.get(*section).is_some_and(toml::Value::is_table))
+        .collect();
+
+    if sections.is_empty() {
+        diagnostics.push(Diagnostic {
+            rule: "pipeline.cargo-deny".to_owned(),
+            severity: Severity::Error,
+            path: Some(rel_deny.to_path_buf()),
+            line: None,
+            crate_name: Some(member.name.clone()),
+            message: format!(
+                "crate-local deny.toml for crate `{}` declares none of the supported check tables (`advisories`, `bans`, `licenses`, `sources`)",
+                member.name
+            ),
+            help: Some(
+                "Declare at least one of `[advisories]`, `[bans]`, `[licenses]`, or `[sources]` in the crate-local deny.toml.".to_owned(),
+            ),
+        });
+        return Ok(None);
+    }
+
+    Ok(Some(sections))
 }
 
 fn run_semver_checks(
@@ -365,6 +581,114 @@ fn run_semver_checks(
     Ok(failed)
 }
 
+fn run_declarative_clippy_checks(
+    ws: &WorkspaceInfo,
+    locked: bool,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> bool {
+    let mut failed = false;
+
+    for entry in &ws.metadata.clippy_checks {
+        let Some((args, label)) = build_declarative_clippy_args(ws, entry, locked) else {
+            continue;
+        };
+
+        match run_tool(&ws.workspace_root, "cargo", &args, &[]) {
+            ToolOutcome::Passed => {}
+            ToolOutcome::Failed(output) => {
+                failed = true;
+                diagnostics.push(Diagnostic {
+                    rule: "pipeline.clippy-checks".to_owned(),
+                    severity: Severity::Error,
+                    path: None,
+                    line: None,
+                    crate_name: entry.package.clone(),
+                    message: format!("declarative clippy check for {label} failed: {output}"),
+                    help: Some(
+                        "Resolve all Clippy warnings and errors reported for this declarative clippy-check entry.".to_owned(),
+                    ),
+                });
+            }
+            ToolOutcome::Missing => {
+                failed = true;
+                diagnostics.push(stage_diagnostic(
+                    "pipeline.clippy-checks",
+                    "cargo binary was unavailable on PATH".to_owned(),
+                    "Ensure Cargo and Clippy are installed on PATH.",
+                ));
+            }
+        }
+    }
+
+    failed
+}
+
+fn build_declarative_clippy_args(
+    ws: &WorkspaceInfo,
+    entry: &ClippyCheck,
+    locked: bool,
+) -> Option<(Vec<String>, String)> {
+    if has_contradictory_features(entry) {
+        return None;
+    }
+
+    let has_exempt = has_exempt_members(ws);
+    let all_exempt = !ws.members.is_empty() && ws.members.iter().all(|member| member.is_exempt);
+
+    let mut args: Vec<String> = vec!["clippy".to_owned()];
+    let label = if let Some(package) = &entry.package {
+        let member = ws.members.iter().find(|member| member.name == *package)?;
+        if member.is_exempt {
+            return None;
+        }
+        args.push("-p".to_owned());
+        args.push(package.clone());
+        if has_exempt {
+            args.push("--no-deps".to_owned());
+        }
+        format!("package `{package}`")
+    } else {
+        if all_exempt {
+            return None;
+        }
+        args.push("--workspace".to_owned());
+        if has_exempt {
+            for member in &ws.members {
+                if member.is_exempt {
+                    args.push("--exclude".to_owned());
+                    args.push(member.name.clone());
+                }
+            }
+            args.push("--no-deps".to_owned());
+        }
+        "workspace".to_owned()
+    };
+
+    if entry.all_targets {
+        args.push("--all-targets".to_owned());
+    }
+    if entry.no_default_features {
+        args.push("--no-default-features".to_owned());
+    }
+    if entry.all_features {
+        args.push("--all-features".to_owned());
+    }
+    if !entry.features.is_empty() {
+        args.push("--features".to_owned());
+        args.push(entry.features.join(","));
+    }
+    if locked {
+        args.push("--locked".to_owned());
+    }
+    args.extend(["--".to_owned(), "-D".to_owned(), "warnings".to_owned()]);
+
+    Some((args, label))
+}
+
+fn has_contradictory_features(entry: &ClippyCheck) -> bool {
+    entry.all_features && (entry.no_default_features || !entry.features.is_empty())
+}
+
 fn has_exempt_members(ws: &WorkspaceInfo) -> bool {
     ws.members.iter().any(|member| member.is_exempt)
 }
@@ -375,7 +699,12 @@ enum ToolOutcome {
     Missing,
 }
 
-fn run_tool(dir: &Path, program: &str, args: &[&str], envs: &[(&str, &str)]) -> ToolOutcome {
+fn run_tool<S: AsRef<std::ffi::OsStr>>(
+    dir: &Path,
+    program: &str,
+    args: &[S],
+    envs: &[(&str, &str)],
+) -> ToolOutcome {
     let mut cmd = Command::new(program);
     cmd.args(args).current_dir(dir);
     for (key, value) in envs {

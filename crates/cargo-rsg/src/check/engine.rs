@@ -134,7 +134,7 @@ fn run_cargo_stages(
     if let Some(reason) = skip_reason(halted, all_exempt) {
         stages.push(skipped_stage(3, "clippy", reason));
     } else {
-        let (clippy_result, failed) = run_clippy_stage(ws, options.ci, diagnostics)?;
+        let (clippy_result, failed) = run_clippy_stage(ws, options.quick, options.ci, diagnostics)?;
         compile_failed = failed;
         if options.fail_fast && failed {
             halted = true;
