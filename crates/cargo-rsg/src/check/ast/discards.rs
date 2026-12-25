@@ -395,7 +395,7 @@ fn report_undocumented(entry: &SourceFileEntry, line: usize, diagnostics: &mut V
         crate_name: Some(entry.crate_name.clone()),
         message: "a value is discarded without a comment saying why".to_owned(),
         help: Some(
-            "Say why in a comment on the line above or after the statement, or handle the value."
+            "Say why in a comment above the statement or after it on the same line, or handle the value."
                 .to_owned(),
         ),
     });

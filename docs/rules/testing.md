@@ -10,7 +10,7 @@ You **SHOULD** model states, modes, and outcomes as closed enums and domain newt
 
 You **SHOULD** separate pure decision logic from I/O and side effects so core behavior is directly testable with plain values. Avoid introducing speculative single-implementation mock traits solely to make a function testable.
 
-When an I/O boundary cannot be tested with plain values, you can fake it with a `#[cfg(test)]` variant on a closed internal dispatch enum. The fake exists only in unit-test builds of that crate, and each match arm only delegates.
+When an I/O boundary cannot be tested with plain values, fake it with a `#[cfg(test)]` variant on a closed internal dispatch enum. In a binary or a `publish = false` crate, this is the only way to fake one. The fake exists only in unit-test builds of that crate, and each match arm only delegates.
 
 ```rust
 // src/mailer.rs
@@ -96,9 +96,9 @@ mod tests {
 }
 ```
 
-You **MUST NOT** branch on `cfg(test)` or `cfg!(test)` inside business logic. Outside test modules, only the fake variant, its type, and the arms that dispatch to it may be test-only.
+Production code **MUST NOT** behave differently under test (enforced in [Deterministic guardrails](../guardrails.md#discards-and-test-branches)). Test-only modules, items, methods, enum variants, and the arms for those variants are allowed, because they add to test builds without changing what production code does.
 
-Tests under `tests/` link against the library built without `cfg(test)`, so they cannot see the fake and should exercise real boundaries. If a component test needs a fake, move it into a unit test under `src/`, or have the component take a callback behind a named `type` alias.
+Tests under `tests/` link against the library built without `cfg(test)`, so they cannot see the fake and should exercise real boundaries. A component test that needs a fake becomes a unit test under `src/`.
 
 ## Boundary and negative cases
 

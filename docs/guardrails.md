@@ -76,7 +76,7 @@ Rustdoc is verified with `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-
 
 An unhandled `Result` is a `rustc` `unused_must_use` warning, which fails `cargo rsg check`. `clippy::unused_result_ok` rejects a bare `expr.ok();`. A discarded lock guard is denied by `rustc`'s `let_underscore_lock`, and `clippy::let_underscore_future` flags a discarded future.
 
-`let _ = expr;` on a `Result` is allowed. The [errors Judgment Rules](rules/errors-and-panics.md#discarding-a-result) require a comment saying why in production code. No lint catches `let _ = expr.ok();`, or `let _ignored = expr;` when `expr` is a function call, so catch both in review.
+No lint objects to `let _ = expr;`. In production code, `cargo-rsg` [requires a comment](#discards-and-test-branches) saying why, and rejects `let _ = expr.ok();`. Neither catches `let _ignored = expr;` when `expr` is a function call, so catch that in review.
 
 ### Imports, manifests, code shape, concurrency, `unsafe`, and suppression hygiene
 
@@ -199,6 +199,46 @@ allow-dyn-trait = [
 ]
 ```
 
+### Discards and test branches
+
+These three rules apply to production code.
+
+| Rule | What it rejects |
+| --- | --- |
+| `ast.undocumented-discard` | A discard with no comment saying why. |
+| `ast.no-ok-discard` | Discarding what `.ok()` returned, with or without a comment, because it hides that an error was dropped. |
+| `ast.no-test-branch` | Production code that behaves differently under test. |
+
+A discard is any of these.
+
+- `let _ = ..`, `let _: T = ..`, or `_ = ..`.
+- A pattern that binds nothing, such as `(_, _) = ..` or `let (_, _) = ..`.
+- `drop(..)` when its argument contains a call, a method call, a macro, or an `.await`. `drop(guard)` and `drop(self.field)` only end a value early and need nothing.
+
+The comment goes on the lines directly above the statement or `match` arm, or after it on the same line, and must contain a letter or a digit. One comment covers one discard. A comment after the previous statement, a comment separated by a blank line, a doc comment, and a block comment in front of the statement on the same line do not count.
+
+`ast.no-test-branch` rejects each of these.
+
+- `cfg!(..)` naming `test`, including inside another macro's arguments.
+- `#[cfg(..)]` naming `test` on a statement, expression, struct field, field value, or parameter.
+- `#[cfg(..)]` with `test` under `not`, on any item, method, enum variant, or `match` arm, including one that `macro_rules!` generates.
+- A `#[cfg(..)]` naming `test` in `cfg_if!`.
+- An item declared inside a block for test builds only.
+- A test-gated `match` arm whose pattern does not name a test-only variant.
+- `cfg_attr(test, path = "..")`, which swaps a whole module. `cfg_attr(.., cfg(..))` is judged as the `cfg` it amounts to.
+
+These stay allowed: `#[cfg(test)]` modules, items, methods, enum variants, and the arms for those variants; `cfg(any(test, feature = ".."))` on an item; other `cfg_attr(test, ..)` attributes such as `derive`; and `cfg_attr(not(test), ..)`.
+
+These rules cannot see everything.
+
+- A value thrown away in another way: `let _name = f();`, a `match` whose arms are empty, a function of your own that ignores its argument, or `drop` passed as a function (`.map_err(drop)`). A `drop` renamed in another file is missed, and a function of your own named `drop` is mistaken for the standard one.
+- `.ok()` passed to a function as an argument, or followed by `?`.
+- Among a macro's arguments, the only discards checked are `let _ = ..` and `let _: T = ..`. A `#[cfg(test)]` on a statement or field written there is not reported outside `cfg_if!`.
+- Whether the comment gives a good reason.
+- Tests told apart by other means: a Cargo feature that only tests enable, `cfg(debug_assertions)`, an environment variable, or a renamed `cfg!`.
+- An allowed `#[cfg(test)]` item that changes what production code resolves to, such as a `use` that shadows a glob import, or an inherent method that takes priority over a trait method.
+- Test-only variants are recognised by name, so an arm for another enum's variant of the same name passes.
+
 ### Domain Profiles
 
 | Rule | What it rejects |
@@ -260,6 +300,6 @@ Generated source files are exempt from style and suppression checks only when in
 - `clippy::indexing_slicing` is excluded from the Universal Core to avoid noisy false positives on idiomatic slice indexing. It is reserved for future high-assurance profiles.
 - A Core-level `std::sync::mpsc::channel` ban is excluded because `disallowed-methods` fires inside `#[cfg(test)]` and mechanical `sync_channel(N)` replacement risks deadlocks in synchronous graphs. It is enforced in the `async` Domain Profile where it is both unbounded and executor-blocking.
 - Hard file-LOC caps, diff blast-radius hard fails, and per-crate suppression budgets are excluded because numeric ceilings encourage gaming the threshold instead of fixing the design.
-- `clippy::let_underscore_must_use` is excluded because Clippy's own help for `unused_result_ok` recommends `let _ =`, which that lint would reject. See [Discarded values](#discarded-values).
+- `clippy::let_underscore_must_use` is excluded because Clippy's own help for `unused_result_ok` recommends `let _ =`, which that lint would reject. `cargo-rsg` [requires a comment on the discard](#discards-and-test-branches) instead.
 - `..Default::default()`, raw `*_id` fields, `Deref` on newtypes, and `"x".into()` stay [Judgment Rules](rules/naming-and-types.md), because a syntax check without type information would report too many false positives.
 - The baseline sets nothing under `[workspace.lints.cargo]`. `cargo-rsg` checks workspace lint inheritance itself, and unused dependencies are not gated. `cargo-machete` is available as an optional CI advisory.

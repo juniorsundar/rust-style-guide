@@ -42,7 +42,7 @@ You **SHOULD** use fixed-width integers (`u32`, `u64`, `i64`) or domain newtypes
 
 When raw primitives are required at config, JSON, SQL, or FFI boundaries, include the unit in the field name (`timeout_ms`, `max_size_bytes`).
 
-Plain data transfer objects and config structs with no cross-field invariants can use public fields. You **SHOULD NOT** implement `Deref` on a newtype to inherit methods from its inner type, because it exposes every inner method without naming any of them. Implement explicit methods or `AsRef` when needed.
+Plain data transfer objects and config structs with no cross-field invariants can use public fields. You **MUST NOT** implement `Deref` on a newtype, because it exposes every inner method without naming any of them. Implement explicit methods or `AsRef` when needed.
 
 ## Full-word naming
 

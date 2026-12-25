@@ -230,6 +230,8 @@ Expect new findings from these changes.
 - The [one-sanctioned-way rules](guardrails.md#one-sanctioned-way) for `dyn`, `Result<_, String>`, `bool` parameters, and `impl Into<PathBuf>`.
 - Files outside `src/`, `tests/`, `benches/`, and `examples/` are now checked, and code that a library or binary compiles is production code wherever it lives.
 - Suppressions and `ignore` inside `cfg_attr` or written as raw identifiers are now seen.
+- Every production [discard](guardrails.md#discards-and-test-branches) needs a comment saying why, and discarding through `.ok()` is rejected.
+- Production code may not behave differently under test.
 - The `library` feature matrix runs Clippy where it used to run `cargo check`.
 - `--ci` now runs crate-local `deny.toml` files.
 

@@ -157,6 +157,8 @@ fn a_comment_above_or_after_the_statement_documents_one_discard() {
     // Not the first statement on its line.
     send(kept); let _ = send(23); //~
     /* before it on the same line */ let _ = send(24); //~
+    /// A doc comment documents an item, not this statement.
+    let _ = send(30); //~
     let _ = send(25); send(26); // about the other call //~
     match ready {
         // Only the first arm has a comment.
