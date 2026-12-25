@@ -1,6 +1,6 @@
 //! `ast.undocumented-discard` and `ast.no-ok-discard`: statements that throw a value away.
 
-use proc_macro2::LineColumn;
+use proc_macro2::{LineColumn, Span, TokenStream, TokenTree};
 use syn::ext::IdentExt as _;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
@@ -94,6 +94,74 @@ pub(super) fn check_call(
     }
 }
 
+/// Check `let _ = ...` written among a macro's arguments, such as a closure inside `vec![]`.
+/// `syn` leaves those unparsed, so the statement runs from `let` to the next `;`.
+pub(super) fn check_macro(
+    entry: &SourceFileEntry,
+    tokens: TokenStream,
+    comments: &mut SourceComments,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+    for (index, token) in tokens.iter().enumerate() {
+        if let TokenTree::Group(group) = token {
+            check_macro(entry, group.stream(), comments, diagnostics);
+        }
+        let rest = tokens.get(index..).unwrap_or_default();
+        let Some((keyword, statement)) = wildcard_let(rest) else {
+            continue;
+        };
+        let Some(last) = statement.last() else {
+            continue;
+        };
+        let line = keyword.start().line;
+        if ends_in_ok(statement) {
+            report_ok(entry, line, diagnostics);
+        }
+        if !comments.claim_above(keyword.start(), line) && !comments.claim_beside(last.span().end())
+        {
+            report_undocumented(entry, line, diagnostics);
+        }
+    }
+}
+
+/// The `let` span and tokens of a `let _ ...;` statement that starts `tokens`.
+fn wildcard_let(tokens: &[TokenTree]) -> Option<(Span, &[TokenTree])> {
+    let [
+        TokenTree::Ident(keyword),
+        TokenTree::Ident(pattern),
+        TokenTree::Punct(next),
+        ..,
+    ] = tokens
+    else {
+        return None;
+    };
+    if keyword != "let" || pattern != "_" || !matches!(next.as_char(), '=' | ':') {
+        return None;
+    }
+    let end = tokens
+        .iter()
+        .position(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == ';'))?;
+    tokens
+        .get(..=end)
+        .map(|statement| (keyword.span(), statement))
+}
+
+/// True when a statement's tokens end in `.ok();`.
+fn ends_in_ok(statement: &[TokenTree]) -> bool {
+    let [
+        ..,
+        TokenTree::Punct(dot),
+        TokenTree::Ident(name),
+        TokenTree::Group(arguments),
+        _,
+    ] = statement
+    else {
+        return false;
+    };
+    dot.as_char() == '.' && name == "ok" && arguments.stream().is_empty()
+}
+
 /// The argument of a call to `std::mem::drop`, under whichever path the file uses.
 fn dropped_value<'a>(call: &'a ExprCall, aliases: &AliasStack<'_>) -> Option<&'a Expr> {
     let mut callee = call.func.as_ref();
@@ -145,9 +213,12 @@ fn reject_ok(
     line: usize,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    if !hides_error(value) {
-        return;
+    if hides_error(value) {
+        report_ok(entry, line, diagnostics);
     }
+}
+
+fn report_ok(entry: &SourceFileEntry, line: usize, diagnostics: &mut Vec<Diagnostic>) {
     diagnostics.push(Diagnostic {
         rule: "ast.no-ok-discard".to_owned(),
         severity: Severity::Error,

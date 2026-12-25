@@ -608,3 +608,33 @@ fn test_trees_and_exempt_crates_give_no_findings() {
 
     assert_eq!(findings(&report), Vec::<String>::new(), "{report:#}");
 }
+
+/// `syn` leaves macro arguments unparsed, so `let _` is found among their tokens.
+const DISCARDS_IN_MACROS: &str = r"pub fn macros(send: fn() -> Result<u8, u8>) {
+    let callbacks = vec![move || {
+        let _ = send(); //~
+        // The listener may already be gone.
+        let _ = send();
+        let _ = send(); // nobody waits for this
+        let _: Result<u8, u8> = send(); //~
+    }];
+    select! {
+        value = next() => {
+            let _ = send(); //~
+        }
+    }
+    matches!(callbacks.len(), 0);
+}
+";
+
+#[test]
+fn let_discards_inside_macro_arguments_follow_the_same_rules() {
+    assert_marked_lines(DISCARDS_IN_MACROS, UNDOCUMENTED);
+
+    let dir = crate_with(
+        "pub fn run(send: fn() -> Result<u8, u8>) {\n    let _list = vec![|| {\n        // why\n        let _ = send().ok();\n    }];\n}\n",
+    );
+    let report = check(dir.path());
+
+    assert_eq!(findings(&report), ["ast.no-ok-discard:4"], "{report:#}");
+}

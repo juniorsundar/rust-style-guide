@@ -552,6 +552,12 @@ impl<'ast> Visit<'ast> for AstVisitor<'_, 'ast> {
     fn visit_macro(&mut self, node: &'ast Macro) {
         if self.enforces_statement_rules() {
             test_branch::check_macro(self.entry, node, self.diagnostics);
+            discards::check_macro(
+                self.entry,
+                node.tokens.clone(),
+                &mut self.comments,
+                self.diagnostics,
+            );
         }
         visit::visit_macro(self, node);
     }
