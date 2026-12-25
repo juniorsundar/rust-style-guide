@@ -381,3 +381,122 @@ pub struct LegacyNested;
         "exempt test suppressions mismatch: {json:#}"
     );
 }
+
+#[test]
+fn raw_identifiers_do_not_escape_suppression_audit_or_banned_group_checks() {
+    let tmp = TempDir::new().expect("tempdir");
+    init_single_crate(
+        tmp.path(),
+        "raw_ident_suppressions",
+        "#![r#cfg_attr(r#all(), doc = \"root\", r#allow(r#warnings))]\nmod raw_items;\n",
+    );
+    write_file(
+        tmp.path(),
+        "src/raw_items.rs",
+        r#"#[r#allow(dead_code)]
+fn raw_allow() {}
+
+#[r#expect(dead_code, r#reason = "raw reason")]
+fn raw_expect() {}
+
+#[cfg_attr(all(), r#allow(dead_code))]
+fn cfg_attr_raw_allow() {}
+
+#[r#cfg_attr(all(), allow(dead_code))]
+fn raw_cfg_attr_allow() {}
+
+#[r#cfg_attr(all(), r#cfg_attr(r#test, r#allow(dead_code)))]
+fn nested_raw_cfg_attr() {}
+
+#[allow(r#warnings)]
+fn raw_warnings() {}
+
+#[allow(clippy::r#all)]
+fn raw_clippy_all() {}
+"#,
+    );
+
+    let (passed, json) = check_json(tmp.path(), &["--quick", "--fail-fast"]);
+    assert!(!passed, "expected raw-ident suppression diagnostics");
+
+    assert_eq!(
+        diagnostics_by_rule(&json, "ast.crate-root-suppression"),
+        vec![("src/lib.rs".to_owned(), 1)],
+        "raw crate-root diagnostic mismatch: {json:#}"
+    );
+    assert_eq!(
+        diagnostics_by_rule(&json, "ast.lint-group-suppression"),
+        vec![
+            ("src/lib.rs".to_owned(), 1),
+            ("src/raw_items.rs".to_owned(), 16),
+            ("src/raw_items.rs".to_owned(), 19),
+        ],
+        "raw lint-group diagnostics mismatch: {json:#}"
+    );
+    assert_eq!(
+        bucket_entries(&json, "production"),
+        vec![
+            row("src/lib.rs", 1, "allow", &["warnings"], None),
+            row("src/raw_items.rs", 1, "allow", &["dead_code"], None),
+            row(
+                "src/raw_items.rs",
+                4,
+                "expect",
+                &["dead_code"],
+                Some("raw reason"),
+            ),
+            row("src/raw_items.rs", 7, "allow", &["dead_code"], None),
+            row("src/raw_items.rs", 10, "allow", &["dead_code"], None),
+            row("src/raw_items.rs", 16, "allow", &["warnings"], None),
+            row("src/raw_items.rs", 19, "allow", &["clippy::all"], None),
+        ],
+        "raw production suppressions mismatch: {json:#}"
+    );
+    assert_eq!(
+        bucket_entries(&json, "test"),
+        vec![row("src/raw_items.rs", 13, "allow", &["dead_code"], None)],
+        "raw test suppressions mismatch: {json:#}"
+    );
+}
+
+#[test]
+fn raw_identifiers_are_honored_for_cfg_test_and_unapproved_ignore() {
+    let tmp = TempDir::new().expect("tempdir");
+    init_single_crate(
+        tmp.path(),
+        "raw_ident_cfg_and_ignore",
+        r"#[r#cfg(r#test)]
+async fn raw_cfg_test_async() {}
+
+#[cfg(r#not(r#not(r#test)))]
+async fn raw_double_not_async() {}
+
+#[cfg(r#all(r#test, unix))]
+async fn raw_all_test_async() {}
+
+#[cfg(r#any(r#test))]
+async fn raw_any_test_async() {}
+
+#[cfg(r#test)]
+mod tests {
+    #[r#test]
+    #[r#ignore]
+    fn raw_ignored_test() {}
+}
+",
+    );
+
+    let (passed, json) = check_json(tmp.path(), &["--quick", "--fail-fast"]);
+    assert!(!passed, "expected ast.unapproved-ignore for #[r#ignore]");
+
+    assert_eq!(
+        diagnostics_by_rule(&json, "profile.async-required"),
+        Vec::new(),
+        "raw cfg(r#test) forms must not trigger profile.async-required: {json:#}"
+    );
+    assert_eq!(
+        diagnostics_by_rule(&json, "ast.unapproved-ignore"),
+        vec![("src/lib.rs".to_owned(), 16)],
+        "#[r#ignore] must trigger ast.unapproved-ignore: {json:#}"
+    );
+}

@@ -5,12 +5,13 @@ use std::fs;
 use std::path::PathBuf;
 
 use proc_macro2::{TokenStream, TokenTree};
+use syn::ext::IdentExt as _;
 use syn::meta::ParseNestedMeta;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, ExprAsync, File, ImplItem, ImplItemFn, Item, ItemFn, ItemMacro, ItemMod, Lit, Meta,
-    Path, TraitItem, TraitItemFn,
+    Attribute, ExprAsync, File, Ident, ImplItem, ImplItemFn, Item, ItemFn, ItemMacro, ItemMod, Lit,
+    Meta, Path, TraitItem, TraitItemFn,
 };
 
 use crate::baselines::Profile;
@@ -403,7 +404,9 @@ impl AstVisitor<'_> {
     }
 
     fn check_ignore_attr(&mut self, fn_name: &str, attrs: &[Attribute]) {
-        let ignore_attr = attrs.iter().find(|attr| attr.path().is_ident("ignore"));
+        let ignore_attr = attrs
+            .iter()
+            .find(|attr| path_is_ident(attr.path(), "ignore"));
         let Some(ignore_attr) = ignore_attr else {
             return;
         };
@@ -571,19 +574,19 @@ fn item_attrs(item: &Item) -> Option<&[Attribute]> {
 
 fn extract_suppressions(attr: &Attribute, cfg_test_gated: bool, out: &mut Vec<ParsedSuppression>) {
     let line = attr.span().start().line;
-    if attr.path().is_ident("allow") {
+    if path_is_ident(attr.path(), "allow") {
         if let Some(sup) =
             parse_suppression_meta(attr, SuppressionKind::Allow, line, cfg_test_gated)
         {
             out.push(sup);
         }
-    } else if attr.path().is_ident("expect") {
+    } else if path_is_ident(attr.path(), "expect") {
         if let Some(sup) =
             parse_suppression_meta(attr, SuppressionKind::Expect, line, cfg_test_gated)
         {
             out.push(sup);
         }
-    } else if attr.path().is_ident("cfg_attr") {
+    } else if path_is_ident(attr.path(), "cfg_attr") {
         parse_cfg_attr_suppressions(attr, line, cfg_test_gated, out);
     }
 }
@@ -610,7 +613,7 @@ fn parse_suppression_tokens(
     let mut reason = None;
 
     let parser = syn::meta::parser(|meta| {
-        if meta.path.is_ident("reason") {
+        if path_is_ident(&meta.path, "reason") {
             if let Ok(value) = meta.value()
                 && let Ok(Lit::Str(lit_str)) = value.parse::<Lit>()
             {
@@ -667,19 +670,19 @@ fn parse_cfg_attr_tokens(
             continue;
         };
 
-        if name == "allow" {
+        if ident_is(&name, "allow") {
             if let Some(sup) =
                 parse_suppression_tokens(args.stream(), SuppressionKind::Allow, line, test_gated)
             {
                 out.push(sup);
             }
-        } else if name == "expect" {
+        } else if ident_is(&name, "expect") {
             if let Some(sup) =
                 parse_suppression_tokens(args.stream(), SuppressionKind::Expect, line, test_gated)
             {
                 out.push(sup);
             }
-        } else if name == "cfg_attr" {
+        } else if ident_is(&name, "cfg_attr") {
             parse_cfg_attr_tokens(&args.stream(), line, test_gated, out);
         }
     }
@@ -691,7 +694,7 @@ fn cfg_value_without_test(predicate: TokenStream) -> Option<bool> {
     let Some(TokenTree::Ident(name)) = tokens.next() else {
         return None;
     };
-    match (name.to_string().as_str(), tokens.next()) {
+    match (name.unraw().to_string().as_str(), tokens.next()) {
         ("test", None) => Some(false),
         ("not", Some(TokenTree::Group(args))) => {
             let inner = split_at_commas(args.stream()).into_iter().next()?;
@@ -737,14 +740,14 @@ fn predicate_requires_test(args: &TokenStream) -> bool {
 
 pub(crate) fn attrs_have_cfg_test(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
-        attr.path().is_ident("cfg")
+        path_is_ident(attr.path(), "cfg")
             && matches!(&attr.meta, Meta::List(list) if predicate_requires_test(&list.tokens))
     })
 }
 
 fn attrs_have_feature_gate(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
-        if !attr.path().is_ident("cfg") {
+        if !path_is_ident(attr.path(), "cfg") {
             return false;
         }
         let mut found = false;
@@ -764,7 +767,7 @@ fn attrs_have_feature_gate(attrs: &[Attribute]) -> bool {
 }
 
 fn meta_has_feature(meta: &ParseNestedMeta<'_>) -> bool {
-    if meta.path.is_ident("feature") {
+    if path_is_ident(&meta.path, "feature") {
         if let Ok(value) = meta.value()
             && value.parse::<Lit>().is_ok()
         {
@@ -792,14 +795,23 @@ fn attrs_have_test_attr(attrs: &[Attribute]) -> bool {
         attr.path()
             .segments
             .last()
-            .is_some_and(|seg| seg.ident == "test")
+            .is_some_and(|seg| ident_is(&seg.ident, "test"))
     })
+}
+
+fn ident_is(ident: &Ident, expected: &str) -> bool {
+    ident.unraw() == expected
+}
+
+fn path_is_ident(path: &Path, expected: &str) -> bool {
+    path.get_ident()
+        .is_some_and(|ident| ident_is(ident, expected))
 }
 
 fn path_to_string(path: &Path) -> String {
     path.segments
         .iter()
-        .map(|seg| seg.ident.to_string())
+        .map(|seg| seg.ident.unraw().to_string())
         .collect::<Vec<_>>()
         .join("::")
 }
