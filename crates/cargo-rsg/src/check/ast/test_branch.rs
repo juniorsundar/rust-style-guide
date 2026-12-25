@@ -6,7 +6,7 @@ use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::ext::IdentExt as _;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
-use syn::{Arm, Attribute, Macro, Meta, Pat, PatIdent, Path, Variant};
+use syn::{Arm, Attribute, Macro, Meta, Pat, Path, Variant};
 
 use crate::check::ast::cfg::{
     CfgPredicate, TestGating, ident_is, parse_predicate, path_is_ident,
@@ -39,9 +39,28 @@ pub(super) struct TestArms {
 
 struct PendingArm {
     crates: Vec<String>,
-    /// The names each `|` alternative of the pattern mentions.
-    alternatives: Vec<Vec<String>>,
+    pattern: Needs,
     finding: Diagnostic,
+}
+
+/// Which variant names a pattern spells, and how they combine.
+enum Needs {
+    Name(String),
+    /// A tuple, struct, or slice: a value matches only if every part does.
+    Every(Vec<Self>),
+    /// An `a | b` pattern: a value matches if either side does.
+    Either(Vec<Self>),
+}
+
+impl Needs {
+    /// True when only a value built from a test-only variant can match.
+    fn test_only(&self, is_test_only: &impl Fn(&str) -> bool) -> bool {
+        match self {
+            Self::Name(name) => is_test_only(name),
+            Self::Every(parts) => parts.iter().any(|part| part.test_only(is_test_only)),
+            Self::Either(cases) => cases.iter().all(|case| case.test_only(is_test_only)),
+        }
+    }
 }
 
 impl TestArms {
@@ -58,14 +77,9 @@ impl TestArms {
         if !gate_mentions_test(&arm.attrs) {
             return;
         }
-        let alternatives = if let Pat::Or(or) = &arm.pat {
-            or.cases.iter().map(names_in).collect()
-        } else {
-            vec![names_in(&arm.pat)]
-        };
         self.pending.push(PendingArm {
             crates: entry.prod_crates.clone(),
-            alternatives,
+            pattern: needs(&arm.pat),
             finding: finding(
                 entry,
                 attrs_line(&arm.attrs),
@@ -78,16 +92,12 @@ impl TestArms {
     pub(super) fn report(self, diagnostics: &mut Vec<Diagnostic>) {
         let Self { variants, pending } = self;
         for arm in pending {
-            let is_test_only = |name: &String| {
+            let is_test_only = |name: &str| {
                 arm.crates
                     .iter()
-                    .any(|crate_name| variants.contains(&(crate_name.clone(), name.clone())))
+                    .any(|crate_name| variants.contains(&(crate_name.clone(), name.to_owned())))
             };
-            if !arm
-                .alternatives
-                .iter()
-                .all(|names| names.iter().any(is_test_only))
-            {
+            if !arm.pattern.test_only(&is_test_only) {
                 diagnostics.push(arm.finding);
             }
         }
@@ -112,23 +122,30 @@ fn gate_mentions_test(attrs: &[Attribute]) -> bool {
     })
 }
 
-/// The last segment of every path and binding in a pattern.
-fn names_in(pattern: &Pat) -> Vec<String> {
-    struct Names(Vec<String>);
-    impl<'ast> Visit<'ast> for Names {
+/// The variant names a pattern spells, keeping how they are combined.
+fn needs(pattern: &Pat) -> Needs {
+    struct Parts(Vec<Needs>);
+    impl<'ast> Visit<'ast> for Parts {
+        fn visit_pat(&mut self, part: &'ast Pat) {
+            self.0.push(needs(part));
+        }
         fn visit_path(&mut self, path: &'ast Path) {
             if let Some(segment) = path.segments.last() {
-                self.0.push(segment.ident.unraw().to_string());
+                self.0.push(Needs::Name(segment.ident.unraw().to_string()));
             }
         }
-        fn visit_pat_ident(&mut self, binding: &'ast PatIdent) {
-            self.0.push(binding.ident.unraw().to_string());
-            visit::visit_pat_ident(self, binding);
-        }
     }
-    let mut names = Names(Vec::new());
-    names.visit_pat(pattern);
-    names.0
+    // This walks the pattern's own path and parts; `visit_pat` above recurses into each part.
+    let mut parts = Parts(Vec::new());
+    visit::visit_pat(&mut parts, pattern);
+    if let Pat::Ident(binding) = pattern {
+        parts.0.push(Needs::Name(binding.ident.unraw().to_string()));
+    }
+    if matches!(pattern, Pat::Or(_)) {
+        Needs::Either(parts.0)
+    } else {
+        Needs::Every(parts.0)
+    }
 }
 
 /// Check one `cfg` or `cfg_attr` attribute.
@@ -188,35 +205,50 @@ pub(super) fn check_attribute(
     }
 }
 
-/// Check `cfg!(...)`, including one written inside another macro's arguments.
+/// Which `#[cfg(...)]` attributes written inside a macro are reported.
+#[derive(Clone, Copy)]
+enum MacroGates {
+    /// `macro_rules!` may generate test modules, so only `not(test)` is a certain branch.
+    NotTest,
+    /// Every arm of `cfg_if!` is a branch.
+    AnyTest,
+}
+
+/// Check `cfg!(...)`, and the `cfg` gates written inside a macro's tokens.
 pub(super) fn check_macro(
     entry: &SourceFileEntry,
     node: &Macro,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let is_cfg = node
-        .path
-        .segments
-        .last()
-        .is_some_and(|segment| ident_is(&segment.ident, "cfg"));
-    if is_cfg {
+    let name = node.path.segments.last().map(|segment| &segment.ident);
+    if name.is_some_and(|name| ident_is(name, "cfg")) {
         check_cfg_macro(
             entry,
             &node.tokens,
             node.path.span().start().line,
             diagnostics,
         );
-    } else {
-        search_tokens(entry, node.tokens.clone(), diagnostics);
+        return;
     }
+    let gates = if name.is_some_and(|name| ident_is(name, "cfg_if")) {
+        MacroGates::AnyTest
+    } else {
+        MacroGates::NotTest
+    };
+    search_tokens(entry, node.tokens.clone(), gates, diagnostics);
 }
 
-/// Macro arguments are unparsed tokens, so look for `cfg ! ( ... )` among them.
-fn search_tokens(entry: &SourceFileEntry, tokens: TokenStream, diagnostics: &mut Vec<Diagnostic>) {
+/// Macro arguments are unparsed tokens, so look for `cfg!(...)` and `#[cfg(...)]` among them.
+fn search_tokens(
+    entry: &SourceFileEntry,
+    tokens: TokenStream,
+    gates: MacroGates,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
     let tokens: Vec<TokenTree> = tokens.into_iter().collect();
     for (index, token) in tokens.iter().enumerate() {
         match token {
-            TokenTree::Group(group) => search_tokens(entry, group.stream(), diagnostics),
+            TokenTree::Group(group) => search_tokens(entry, group.stream(), gates, diagnostics),
             TokenTree::Ident(name) if ident_is(name, "cfg") => {
                 if let (Some(TokenTree::Punct(bang)), Some(TokenTree::Group(args))) =
                     (tokens.get(index + 1), tokens.get(index + 2))
@@ -226,8 +258,40 @@ fn search_tokens(entry: &SourceFileEntry, tokens: TokenStream, diagnostics: &mut
                     check_cfg_macro(entry, &args.stream(), name.span().start().line, diagnostics);
                 }
             }
+            TokenTree::Punct(hash) if hash.as_char() == '#' => {
+                if let Some(TokenTree::Group(attribute)) = tokens.get(index + 1) {
+                    check_macro_gate(entry, &attribute.stream(), gates, diagnostics);
+                }
+            }
             TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_) => {}
         }
+    }
+}
+
+/// Check the `cfg(...)` of a `#[...]` found among macro tokens.
+fn check_macro_gate(
+    entry: &SourceFileEntry,
+    attribute: &TokenStream,
+    gates: MacroGates,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let mut parts = attribute.clone().into_iter();
+    let (Some(TokenTree::Ident(name)), Some(TokenTree::Group(arguments))) =
+        (parts.next(), parts.next())
+    else {
+        return;
+    };
+    if !ident_is(&name, "cfg") {
+        return;
+    }
+    let predicate = parse_predicate(&arguments.stream());
+    let offends = match gates {
+        MacroGates::NotTest => predicate.negates_test(),
+        MacroGates::AnyTest => predicate.mentions_test(),
+    };
+    if offends {
+        let line = name.span().start().line;
+        report(entry, line, "compiles differently under test", diagnostics);
     }
 }
 

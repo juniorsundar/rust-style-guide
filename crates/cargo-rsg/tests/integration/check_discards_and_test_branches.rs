@@ -184,6 +184,7 @@ pub fn drops(mut holder: Holder, guard: u8, send: fn() -> u8) {
     std::mem::drop(send()); //~
     core::mem::drop(send()); //~
     mem::drop(send()); //~
+    (drop)(send()); //~
     discard(send()); //~
     drop(holder.sender.take()); //~
     drop(vec![guard]); //~
@@ -236,6 +237,7 @@ fn discarding_through_ok_is_rejected_even_with_a_comment() {
     let _ = send().r#ok(); //~
     let _ = Result::ok(send()); //~
     let _ = std::result::Result::ok(send()); //~
+    let _ = <Result<u8, u8>>::ok(send()); //~
     let _ = send().ok().map(|value| value + 1); //~
     let _ = send().ok().is_some(); //~
     let _ = { send().ok() }; //~
@@ -366,6 +368,23 @@ pub mod mailer;
 
 #[cfg_attr(any(test, feature = "x"), path = "fake.rs")] //~
 pub mod sender;
+
+macro_rules! generates_a_swap {
+    () => {
+        #[cfg(not(test))] //~
+        pub fn generated() {}
+        #[cfg(test)]
+        mod generated_tests {}
+    };
+}
+
+cfg_if::cfg_if! {
+    if #[cfg(test)] { //~
+        pub fn chosen() {}
+    } else {
+        pub fn chosen() {}
+    }
+}
 "#;
 
 #[test]
@@ -501,6 +520,12 @@ pub fn speed(mode: &Mode, ready: bool) -> u8 {
         Mode::Live => 0,
         #[cfg(test)] //~
         Mode::Live | Mode::Fake => 0,
+        #[cfg(test)] //~
+        (Mode::Live | Mode::Fake) if ready => 0,
+        #[cfg(test)] //~
+        Some(Mode::Live | Mode::Fake) => 0,
+        #[cfg(test)]
+        Some(Mode::Fake) => 0,
         #[cfg(test)] //~
         _ if ready => 2,
         #[cfg(not(test))] //~

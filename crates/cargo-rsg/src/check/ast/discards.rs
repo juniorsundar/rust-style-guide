@@ -6,7 +6,7 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
     Block, Expr, ExprAssign, ExprAwait, ExprCall, ExprMethodCall, FieldValue, Local, Macro, Pat,
-    Stmt,
+    Stmt, Type,
 };
 
 use crate::check::ast::aliases::AliasStack;
@@ -96,7 +96,11 @@ pub(super) fn check_call(
 
 /// The argument of a call to `std::mem::drop`, under whichever path the file uses.
 fn dropped_value<'a>(call: &'a ExprCall, aliases: &AliasStack<'_>) -> Option<&'a Expr> {
-    let Expr::Path(function) = call.func.as_ref() else {
+    let mut callee = call.func.as_ref();
+    while let Expr::Paren(paren) = callee {
+        callee = &paren.expr;
+    }
+    let Expr::Path(function) = callee else {
         return None;
     };
     let resolved = aliases.resolve_path(&function.path);
@@ -172,12 +176,25 @@ fn is_ok_call(value: &Expr) -> bool {
     {
         let mut names = function.path.segments.iter().rev();
         names.next().is_some_and(|name| name.ident.unraw() == "ok")
-            && names
-                .next()
-                .is_some_and(|name| name.ident.unraw() == "Result")
+            && if let Some(qualified) = &function.qself {
+                // `<Result<T, E>>::ok`
+                is_result_type(&qualified.ty)
+            } else {
+                names
+                    .next()
+                    .is_some_and(|name| name.ident.unraw() == "Result")
+            }
     } else {
         false
     }
+}
+
+fn is_result_type(node: &Type) -> bool {
+    matches!(node, Type::Path(named) if named
+        .path
+        .segments
+        .last()
+        .is_some_and(|name| name.ident.unraw() == "Result"))
 }
 
 /// The expressions whose value ends up in `value`.
