@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 
+use proc_macro2::{TokenStream, TokenTree};
 use syn::meta::ParseNestedMeta;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
@@ -638,14 +639,14 @@ fn parse_cfg_attr_suppressions(
         return;
     };
     let mut is_first = true;
-    let mut test_gated = cfg_test_gated;
+    let test_gated = cfg_test_gated || predicate_requires_test(&list.tokens);
 
     let parsed_ok = list
         .parse_nested_meta(|meta| {
             if is_first {
                 is_first = false;
-                if meta_contains_ident(&meta, "test")? {
-                    test_gated = true;
+                while !meta.input.is_empty() && !meta.input.peek(syn::Token![,]) {
+                    meta.input.parse::<TokenTree>()?;
                 }
                 return Ok(());
             }
@@ -691,50 +692,60 @@ fn parse_cfg_attr_suppressions(
     let _ = parsed_ok;
 }
 
-fn meta_contains_ident(meta: &ParseNestedMeta<'_>, target: &str) -> syn::Result<bool> {
-    if meta.path.is_ident(target) {
-        return Ok(true);
-    }
-    if meta.path.is_ident("not") {
-        if meta.input.peek(syn::token::Paren) {
-            meta.input.parse::<proc_macro2::Group>()?;
+/// Evaluate a `cfg` predicate with `test` disabled; `None` means it depends on other configuration.
+fn cfg_value_without_test(predicate: TokenStream) -> Option<bool> {
+    let mut tokens = predicate.into_iter();
+    let Some(TokenTree::Ident(name)) = tokens.next() else {
+        return None;
+    };
+    match (name.to_string().as_str(), tokens.next()) {
+        ("test", None) => Some(false),
+        ("not", Some(TokenTree::Group(args))) => {
+            let inner = split_at_commas(args.stream()).into_iter().next()?;
+            cfg_value_without_test(inner).map(|value| !value)
         }
-        return Ok(false);
+        ("all", Some(TokenTree::Group(args))) => combine_cfg_values(args.stream(), false),
+        ("any", Some(TokenTree::Group(args))) => combine_cfg_values(args.stream(), true),
+        _ => None,
     }
-    if meta.input.peek(syn::Token![=]) {
-        meta.value()?.parse::<syn::Expr>()?;
-        return Ok(false);
+}
+
+/// Combine `all(...)` (`deciding` = false) or `any(...)` (`deciding` = true) arguments.
+fn combine_cfg_values(args: TokenStream, deciding: bool) -> Option<bool> {
+    let values: Vec<Option<bool>> = split_at_commas(args)
+        .into_iter()
+        .map(cfg_value_without_test)
+        .collect();
+    if values.contains(&Some(deciding)) {
+        Some(deciding)
+    } else if values.contains(&None) {
+        None
+    } else {
+        Some(!deciding)
     }
-    let mut found = false;
-    if meta.input.peek(syn::token::Paren) {
-        meta.parse_nested_meta(|nested| {
-            if meta_contains_ident(&nested, target)? {
-                found = true;
-            }
-            Ok(())
-        })?;
-    }
-    Ok(found)
+}
+
+fn split_at_commas(tokens: TokenStream) -> Vec<TokenStream> {
+    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+    tokens
+        .split(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == ','))
+        .filter(|part| !part.is_empty())
+        .map(|part| part.iter().cloned().collect())
+        .collect()
+}
+
+/// Return true when the leading `cfg`/`cfg_attr` predicate can never hold without `test`.
+fn predicate_requires_test(args: &TokenStream) -> bool {
+    split_at_commas(args.clone())
+        .into_iter()
+        .next()
+        .is_some_and(|predicate| cfg_value_without_test(predicate) == Some(false))
 }
 
 pub(crate) fn attrs_have_cfg_test(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
-        if !attr.path().is_ident("cfg") {
-            return false;
-        }
-        let mut found = false;
-        if attr
-            .parse_nested_meta(|meta| {
-                if meta_contains_ident(&meta, "test")? {
-                    found = true;
-                }
-                Ok(())
-            })
-            .is_ok()
-        {
-            return found;
-        }
-        found
+        attr.path().is_ident("cfg")
+            && matches!(&attr.meta, Meta::List(list) if predicate_requires_test(&list.tokens))
     })
 }
 

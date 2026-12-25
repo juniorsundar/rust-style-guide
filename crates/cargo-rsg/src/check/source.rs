@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use syn::ext::IdentExt;
 use syn::{Attribute, Expr, ExprLit, Item, Lit, Meta};
 
 use crate::check::ast::attrs_have_cfg_test;
@@ -72,6 +73,14 @@ pub(crate) fn collect_and_check_sources(
     ws: &WorkspaceInfo,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<Vec<SourceFileEntry>, CheckError> {
+    collect_sources(ws, false, diagnostics)
+}
+
+fn collect_sources(
+    ws: &WorkspaceInfo,
+    exempt: bool,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<Vec<SourceFileEntry>, CheckError> {
     let generated_prefixes: Vec<PathBuf> = ws
         .metadata
         .generated_paths
@@ -82,7 +91,7 @@ pub(crate) fn collect_and_check_sources(
 
     let mut files = Vec::new();
     for member in &ws.members {
-        if member.is_exempt {
+        if member.is_exempt != exempt {
             continue;
         }
         collect_member_sources(ws, member, &generated_prefixes, diagnostics, &mut files)?;
@@ -155,6 +164,14 @@ struct ModEdge {
     via_path_attr: bool,
 }
 
+#[derive(Default)]
+struct FileMods {
+    /// True when the file itself starts with a test-only `#![cfg(...)]`.
+    is_cfg_test: bool,
+    edges: Vec<ModEdge>,
+}
+
+/// Return `src/` files that only test builds can reach through `mod` declarations.
 fn classify_cfg_test_src_modules(
     member: &MemberCrate,
     discovered_paths: &BTreeSet<(PathBuf, bool)>,
@@ -170,39 +187,40 @@ fn classify_cfg_test_src_modules(
 
     let mut prod_reachable = HashSet::new();
     let mut test_reachable = HashSet::new();
-    let mut visited: HashSet<(PathBuf, bool, bool)> = HashSet::new();
     let mut queue: VecDeque<(PathBuf, bool, bool)> = VecDeque::new();
-
     for path in &src_files {
-        let root_kind = target_root_kind_for_file(member, path);
-        if matches!(
-            root_kind,
-            TargetRootKind::Lib | TargetRootKind::ProcMacro | TargetRootKind::Bin
-        ) {
-            prod_reachable.insert(path.clone());
-            visited.insert((path.clone(), false, false));
-            queue.push_back((path.clone(), false, false));
+        match target_root_kind_for_file(member, path) {
+            TargetRootKind::Lib | TargetRootKind::ProcMacro | TargetRootKind::Bin => {
+                queue.push_back((path.clone(), false, false));
+            }
+            TargetRootKind::TestBenchExample => queue.push_back((path.clone(), true, false)),
+            TargetRootKind::None | TargetRootKind::Other => {}
         }
     }
 
-    let mut edge_cache: HashMap<(PathBuf, bool), Vec<ModEdge>> = HashMap::new();
-    while let Some((file_path, in_test_context, loaded_via_path)) = queue.pop_front() {
-        let cache_key = (file_path.clone(), loaded_via_path);
-        let edges = edge_cache.entry(cache_key).or_insert_with(|| {
-            extract_src_mod_edges(member, &file_path, loaded_via_path, &src_files)
-        });
+    let mut visited: HashSet<(PathBuf, bool, bool)> = HashSet::new();
+    let mut file_cache: HashMap<(PathBuf, bool), FileMods> = HashMap::new();
+    while let Some(state) = queue.pop_front() {
+        if !visited.insert(state.clone()) {
+            continue;
+        }
+        let (file_path, in_test_context, loaded_via_path) = state;
+        let file = file_cache
+            .entry((file_path.clone(), loaded_via_path))
+            .or_insert_with(|| extract_file_mods(member, &file_path, loaded_via_path, &src_files));
 
-        for edge in edges {
-            let next_is_test = in_test_context || edge.is_test;
-            if next_is_test {
-                test_reachable.insert(edge.target.clone());
-            } else {
-                prod_reachable.insert(edge.target.clone());
-            }
-            let next_state = (edge.target.clone(), next_is_test, edge.via_path_attr);
-            if visited.insert(next_state.clone()) {
-                queue.push_back(next_state);
-            }
+        let is_test = in_test_context || file.is_cfg_test;
+        for edge in &file.edges {
+            queue.push_back((
+                edge.target.clone(),
+                is_test || edge.is_test,
+                edge.via_path_attr,
+            ));
+        }
+        if is_test {
+            test_reachable.insert(file_path);
+        } else {
+            prod_reachable.insert(file_path);
         }
     }
 
@@ -212,20 +230,20 @@ fn classify_cfg_test_src_modules(
         .collect()
 }
 
-fn extract_src_mod_edges(
+fn extract_file_mods(
     member: &MemberCrate,
     file_path: &Path,
     loaded_via_path: bool,
     src_files: &HashSet<PathBuf>,
-) -> Vec<ModEdge> {
+) -> FileMods {
     let Ok(content) = fs::read_to_string(file_path) else {
-        return Vec::new();
+        return FileMods::default();
     };
     let Ok(syntax) = syn::parse_file(&content) else {
-        return Vec::new();
+        return FileMods::default();
     };
     let Some(file_dir) = file_path.parent() else {
-        return Vec::new();
+        return FileMods::default();
     };
 
     let behaves_like_mod_rs = loaded_via_path
@@ -249,7 +267,10 @@ fn extract_src_mod_edges(
         src_files,
         &mut edges,
     );
-    edges
+    FileMods {
+        is_cfg_test: attrs_have_cfg_test(&syntax.attrs),
+        edges,
+    }
 }
 
 fn collect_mod_edges(
@@ -277,7 +298,7 @@ fn collect_mod_edges(
         if let Some((_, inner_items)) = &item_mod.content {
             let next_dir = match path_attr {
                 Some(rel) => path_base_dir.join(rel),
-                None => mod_base_dir.join(item_mod.ident.to_string()),
+                None => mod_base_dir.join(item_mod.ident.unraw().to_string()),
             };
             collect_mod_edges(
                 inner_items,
@@ -291,7 +312,7 @@ fn collect_mod_edges(
         } else if let Some(target) = resolve_out_of_line_mod(
             path_base_dir,
             mod_base_dir,
-            &item_mod.ident.to_string(),
+            &item_mod.ident.unraw().to_string(),
             path_attr.as_deref(),
             src_files,
         ) {
@@ -540,29 +561,5 @@ fn is_generated_path(rel_path: &Path, generated_prefixes: &[PathBuf]) -> bool {
 pub(crate) fn collect_exempt_sources(
     ws: &WorkspaceInfo,
 ) -> Result<Vec<SourceFileEntry>, CheckError> {
-    let generated_prefixes: Vec<PathBuf> = ws
-        .metadata
-        .generated_paths
-        .iter()
-        .map(|entry| normalize_rel_path(entry))
-        .filter(|path| !path.as_os_str().is_empty())
-        .collect();
-
-    let mut files = Vec::new();
-    let mut discarded_diagnostics = Vec::new();
-    for member in &ws.members {
-        if !member.is_exempt {
-            continue;
-        }
-        collect_member_sources(
-            ws,
-            member,
-            &generated_prefixes,
-            &mut discarded_diagnostics,
-            &mut files,
-        )?;
-    }
-
-    files.sort_by(|left, right| left.rel_path.cmp(&right.rel_path));
-    Ok(files)
+    collect_sources(ws, true, &mut Vec::new())
 }

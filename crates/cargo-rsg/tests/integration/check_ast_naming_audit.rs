@@ -397,7 +397,7 @@ fn large_file_hints_count_only_production_lines_in_src() {
     write_file(
         tmp.path(),
         "src/lib.rs",
-        "mod big_prod;\nmod small_with_big_tests;\n\npub use big_prod::prod_value;\npub use small_with_big_tests::small_value;\n",
+        "mod big_prod;\nmod small_with_big_tests;\n\npub use big_prod::{Probe, Prod, prod_value};\npub use small_with_big_tests::small_value;\n",
     );
 
     // Small production file with a huge inline #[cfg(test)] block (>500 total, <20 prod lines).
@@ -412,18 +412,21 @@ fn large_file_hints_count_only_production_lines_in_src() {
     write_file(tmp.path(), "src/small_with_big_tests.rs", &small_src);
 
     // Large production file (>500 prod lines) plus a #[cfg(test)] block whose lines must be excluded.
-    let mut big_src = String::from("pub fn prod_value() -> u32 {\n    2\n}\n");
+    let mut big_src = String::from(
+        "pub fn prod_value() -> u32 {\n    2\n}\n\npub struct Prod;\n\nimpl Prod {\n    #[cfg(test)]\n    fn impl_helper() -> u32 {\n        3\n    }\n}\n\npub trait Probe {\n    #[cfg(test)]\n    fn trait_helper(&self) -> u32 {\n        4\n    }\n}\n\nimpl Probe for Prod {}\n",
+    );
     for idx in 0..505 {
         writeln!(big_src, "// prod filler {idx}").expect("write prod filler");
     }
-    big_src.push_str("\n#[cfg(test)]\nmod tests {\n");
+    // The two `#[cfg(test)]` helpers above span four lines each.
+    let expected_prod_lines = big_src.lines().count() as u64 + 1 - 8;
+    big_src.push_str("\n#[cfg(test)]\nmod tests {\n    use super::{Probe, Prod};\n\n");
     for idx in 0..50 {
         writeln!(big_src, "    // excluded test line {idx}").expect("write excluded test line");
     }
     big_src.push_str(
-        "    #[test]\n    fn ok() {\n        assert_eq!(super::prod_value(), 2);\n    }\n}\n",
+        "    #[test]\n    fn ok() {\n        assert_eq!(super::prod_value(), 2);\n        assert_eq!(Prod::impl_helper() + Prod.trait_helper(), 7);\n    }\n}\n",
     );
-    let big_total_lines = big_src.lines().count() as u64;
     write_file(tmp.path(), "src/big_prod.rs", &big_src);
 
     // Large files in tests/, benches/, and examples/ must all be ignored.
@@ -455,12 +458,7 @@ fn large_file_hints_count_only_production_lines_in_src() {
         "only src/big_prod.rs should be reported: {large_files:?}"
     );
     assert_eq!(large_files[0]["path"].as_str(), Some("src/big_prod.rs"));
-    let reported_lines = large_files[0]["lines"].as_u64().expect("lines");
-    assert!(
-        reported_lines > 500 && reported_lines < big_total_lines - 40,
-        "expected production-only line count between 501 and {}, got {reported_lines}",
-        big_total_lines - 40
-    );
+    assert_eq!(large_files[0]["lines"].as_u64(), Some(expected_prod_lines));
 }
 
 fn seed_async_required_passing_crates(root: &Path) {
@@ -475,6 +473,7 @@ publish = false
 
 [dependencies]
 normal-dep-helper = { path = "../normal-dep-helper" }
+mixed-dep-helper = { path = "../mixed-dep-helper" }
 
 [dev-dependencies]
 test-support = { path = "../test-support" }
@@ -491,7 +490,7 @@ bin-helper = { path = "../bin-helper" }
     write_file(
         root,
         "crates/async-declared/Cargo.toml",
-        "[package]\nname = \"async-declared\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[package.metadata.rust-style-guide]\nprofiles = [\"async\"]\n",
+        "[package]\nname = \"async-declared\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[package.metadata.rust-style-guide]\nprofiles = [\"async\"]\n\n[dev-dependencies]\nmixed-dep-helper = { path = \"../mixed-dep-helper\" }\n",
     );
     write_file(
         root,
@@ -532,7 +531,27 @@ fn seed_async_required_failing_crates(root: &Path) {
         (
             "missing-async-fn",
             true,
-            "pub async fn oops() -> u32 {\n    async { 1 }.await\n}\n",
+            "pub async fn oops() -> u32 {\n    1\n}\n",
+        ),
+        (
+            "missing-async-impl-fn",
+            true,
+            "pub struct Oops;\n\nimpl Oops {\n    pub async fn oops() -> u32 {\n        1\n    }\n}\n",
+        ),
+        (
+            "missing-async-trait-fn",
+            true,
+            "pub trait Oops {\n    async fn oops() -> u32;\n}\n",
+        ),
+        (
+            "mixed-dep-helper",
+            true,
+            "pub async fn helper() -> u32 {\n    1\n}\n",
+        ),
+        (
+            "exempt-async",
+            true,
+            "pub async fn helper() -> u32 {\n    1\n}\n",
         ),
         (
             "missing-async-block",
@@ -609,7 +628,14 @@ members = [
     "crates/bin-helper",
     "crates/normal-dep-helper",
     "crates/unused-helper",
+    "crates/missing-async-impl-fn",
+    "crates/missing-async-trait-fn",
+    "crates/mixed-dep-helper",
+    "crates/exempt-async",
 ]
+
+[workspace.metadata.rust-style-guide]
+exempt-crates = [{ name = "exempt-async", reason = "migration" }]
 "#,
     );
     seed_async_required_passing_crates(tmp.path());
@@ -640,6 +666,9 @@ members = [
             "bin-helper",
             "missing-async-block",
             "missing-async-fn",
+            "missing-async-impl-fn",
+            "missing-async-trait-fn",
+            "mixed-dep-helper",
             "normal-dep-helper",
             "publishable-helper",
             "unused-helper",
@@ -876,4 +905,71 @@ mod test_first {
         diagnostic_rules(&json).contains(&"profile.async-required".to_owned()),
         "expected profile.async-required for #[cfg(not(test))]: {json:#}"
     );
+}
+
+#[test]
+fn test_only_classification_follows_cfg_semantics_and_module_file_rules() {
+    let tmp = TempDir::new().expect("tempdir");
+    write_file(
+        tmp.path(),
+        "Cargo.toml",
+        "[package]\nname = \"cfg_semantics_demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[features]\nextra = []\n\n[[test]]\nname = \"custom_it\"\npath = \"src/custom_it.rs\"\n",
+    );
+    write_file(
+        tmp.path(),
+        "src/lib.rs",
+        r#"#[cfg(any(test, feature = "extra"))]
+mod maybe_prod;
+#[cfg(not(not(test)))]
+mod double_not;
+mod file_level;
+#[cfg(test)]
+mod r#type;
+mod r#match {
+    mod raw_prod;
+}
+#[cfg(test)]
+#[path = "match/raw_prod.rs"]
+mod raw_alias;
+#[cfg_attr(version("1.70"), expect(dead_code, reason = "unknown predicate"))]
+mod unknown_predicate {}
+"#,
+    );
+    let async_src = "async fn helper() -> u32 {\n    1\n}\n";
+    for path in [
+        "src/maybe_prod.rs",
+        "src/double_not.rs",
+        "src/type.rs",
+        "src/match/raw_prod.rs",
+        "src/custom_it.rs",
+    ] {
+        write_file(tmp.path(), path, async_src);
+    }
+    write_file(
+        tmp.path(),
+        "src/file_level.rs",
+        &format!("#![cfg(test)]\n\n{async_src}"),
+    );
+    assert!(run_rsg(tmp.path(), &["init"]).status.success());
+
+    // Only the first async site per crate is reported, so remove each production site in turn.
+    let async_site = || {
+        let (_, json) = check_json(tmp.path(), &["--quick", "--fail-fast"]);
+        assert_eq!(
+            json["suppressions"]["production"].as_array().map(Vec::len),
+            Some(1),
+            "suppression behind an unknown predicate stays audited: {json:#}"
+        );
+        json["diagnostics"]
+            .as_array()
+            .expect("diagnostics")
+            .iter()
+            .find(|diag| diag["rule"] == "profile.async-required")
+            .map(|diag| diag["path"].as_str().expect("path").to_owned())
+    };
+    for production_file in ["src/match/raw_prod.rs", "src/maybe_prod.rs"] {
+        assert_eq!(async_site().as_deref(), Some(production_file));
+        write_file(tmp.path(), production_file, "");
+    }
+    assert_eq!(async_site(), None, "remaining async files are test-only");
 }

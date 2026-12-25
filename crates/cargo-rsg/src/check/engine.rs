@@ -120,14 +120,8 @@ fn run_cargo_stages(
 ) -> Result<(), CheckError> {
     let all_exempt = !ws.members.is_empty() && ws.members.iter().all(|member| member.is_exempt);
 
-    if halted {
-        stages.push(skipped_stage(2, "fmt", "stopped by --fail-fast"));
-    } else if all_exempt {
-        stages.push(skipped_stage(
-            2,
-            "fmt",
-            "all workspace members are exempt via exempt-crates",
-        ));
+    if let Some(reason) = skip_reason(halted, all_exempt) {
+        stages.push(skipped_stage(2, "fmt", reason));
     } else {
         let fmt_result = run_fmt_stage(ws, diagnostics);
         if options.fail_fast && fmt_result.status == StageStatus::Failed {
@@ -137,14 +131,8 @@ fn run_cargo_stages(
     }
 
     let mut compile_failed = false;
-    if halted {
-        stages.push(skipped_stage(3, "clippy", "stopped by --fail-fast"));
-    } else if all_exempt {
-        stages.push(skipped_stage(
-            3,
-            "clippy",
-            "all workspace members are exempt via exempt-crates",
-        ));
+    if let Some(reason) = skip_reason(halted, all_exempt) {
+        stages.push(skipped_stage(3, "clippy", reason));
     } else {
         let (clippy_result, failed) = run_clippy_stage(ws, options.ci, diagnostics)?;
         compile_failed = failed;
@@ -156,14 +144,8 @@ fn run_cargo_stages(
 
     if options.quick {
         stages.push(skipped_stage(4, "doc", "skipped in --quick mode"));
-    } else if halted {
-        stages.push(skipped_stage(4, "doc", "stopped by --fail-fast"));
-    } else if all_exempt {
-        stages.push(skipped_stage(
-            4,
-            "doc",
-            "all workspace members are exempt via exempt-crates",
-        ));
+    } else if let Some(reason) = skip_reason(halted, all_exempt) {
+        stages.push(skipped_stage(4, "doc", reason));
     } else {
         let doc_result = run_doc_stage(ws, options.ci, diagnostics);
         if options.fail_fast && doc_result.status == StageStatus::Failed {
@@ -199,6 +181,17 @@ fn run_cargo_stages(
     }
 
     Ok(())
+}
+
+/// Explain why Stages 2-4 should not run, if they should not.
+fn skip_reason(halted: bool, all_exempt: bool) -> Option<&'static str> {
+    if halted {
+        Some("stopped by --fail-fast")
+    } else if all_exempt {
+        Some("all workspace members are exempt via exempt-crates")
+    } else {
+        None
+    }
 }
 
 fn run_audit_stage(

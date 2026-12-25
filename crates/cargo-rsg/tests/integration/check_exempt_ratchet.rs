@@ -122,11 +122,15 @@ fn init_ratchet_and_sync_preserve_workspace_lints_on_exempt_crates_with_advisory
     let init_out = run_rsg(dir.path(), &["init", "--ratchet"]);
     assert!(init_out.status.success());
     let init_stdout = String::from_utf8_lossy(&init_out.stdout);
+    let advisory = init_stdout
+        .lines()
+        .find(|line| line.contains("exempt crate(s) inheriting"))
+        .expect("advisory note in init output");
     assert!(
-        init_stdout.contains("alpha")
-            && init_stdout.contains("workspace = true")
-            && init_stdout.contains("cargo rsg sync")
-            && !init_stdout.contains("(alpha, beta)")
+        advisory.contains("(alpha)")
+            && advisory.contains("workspace = true")
+            && advisory.contains("cargo rsg sync"),
+        "advisory must name only alpha: {advisory}"
     );
     let alpha_manifest = read_file(dir.path(), "crates/alpha/Cargo.toml");
     assert!(alpha_manifest.contains("[lints]") && alpha_manifest.contains("workspace = true"));
