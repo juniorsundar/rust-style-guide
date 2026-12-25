@@ -64,26 +64,28 @@ impl SourceComments {
         tokens: TokenStream,
         covered: &mut HashMap<usize, Vec<(usize, usize)>>,
     ) {
-        for token in tokens {
-            match token {
-                TokenTree::Group(group) => {
+        let mut pending = vec![tokens];
+        while let Some(stream) = pending.pop() {
+            for token in stream {
+                if let TokenTree::Group(group) = token {
                     let (open, close) = (group.span_open(), group.span_close());
-                    self.record_token(&(open.start()..open.end()), TokenKind::Significant, covered);
-                    self.record_tokens(group.stream(), covered);
-                    self.record_token(&(close.start()..close.end()), TokenKind::Closer, covered);
-                }
-                TokenTree::Punct(punct) => {
-                    let kind = if matches!(punct.as_char(), ';' | ',') {
+                    let open = open.start()..open.end();
+                    self.record_token(&open, TokenKind::Significant, covered);
+                    let close = close.start()..close.end();
+                    self.record_token(&close, TokenKind::Closer, covered);
+                    pending.push(group.stream());
+                } else {
+                    let closes = matches!(
+                        &token,
+                        TokenTree::Punct(punct) if matches!(punct.as_char(), ';' | ',')
+                    );
+                    let kind = if closes {
                         TokenKind::Closer
                     } else {
                         TokenKind::Significant
                     };
-                    let span = punct.span();
-                    self.record_token(&(span.start()..span.end()), kind, covered);
-                }
-                TokenTree::Ident(_) | TokenTree::Literal(_) => {
                     let span = token.span();
-                    self.record_token(&(span.start()..span.end()), TokenKind::Significant, covered);
+                    self.record_token(&(span.start()..span.end()), kind, covered);
                 }
             }
         }

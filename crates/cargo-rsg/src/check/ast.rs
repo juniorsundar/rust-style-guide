@@ -6,6 +6,7 @@ mod comments;
 mod discards;
 mod driver;
 mod dyn_trait;
+mod macro_discards;
 mod signatures;
 mod structure;
 mod suppressions;

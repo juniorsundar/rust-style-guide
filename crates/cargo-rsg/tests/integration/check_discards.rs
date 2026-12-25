@@ -212,11 +212,21 @@ const DISCARDS_IN_MACROS: &str = r"pub fn macros(send: fn() -> Result<u8, u8>) {
         let _ = send();
         let _ = send(); // nobody waits for this
         let _: Result<u8, u8> = send(); //~
+        _ = send(); //~
+        let (_, _) = (send(), send()); //~
+        drop(send()); //~
     }];
+    let arms = vec![|| _ = send()]; //~
+    let drops = vec![|| std::mem::drop(send())]; //~
     select! {
         value = next() => {
             let _ = send(); //~
         }
+    }
+    macro_rules! template {
+        ($value:expr) => {
+            let _ = $value; //~
+        };
     }
     matches!(callbacks.len(), 0);
 }
@@ -227,13 +237,13 @@ fn let_discards_inside_macro_arguments_follow_the_same_rules() {
     assert_marked_lines(DISCARDS_IN_MACROS, UNDOCUMENTED);
 
     let dir = crate_with(
-        "pub fn run(send: fn() -> Result<u8, u8>) {\n    let _list = vec![|| {\n        // why\n        let _ = send().ok();\n    }];\n}\n",
+        "pub fn run(send: fn() -> Result<u8, u8>) {\n    let _list = vec![|| {\n        // why\n        let _ = send().ok();\n        // why\n        _ = send().ok();\n    }];\n}\n",
     );
     let report = check_stage_one(dir.path());
 
     assert_eq!(
         new_rule_findings(&report),
-        ["ast.no-ok-discard:4"],
+        ["ast.no-ok-discard:4", "ast.no-ok-discard:6"],
         "{report:#}"
     );
 }

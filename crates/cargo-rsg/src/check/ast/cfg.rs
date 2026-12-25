@@ -74,6 +74,13 @@ impl CfgPredicate {
         self.has_test(Nots::Odd)
     }
 
+    /// True when the predicate holds with and without `test`, whatever else is set.
+    pub(super) fn always_holds(&self) -> bool {
+        [Build::Production, Build::Test]
+            .into_iter()
+            .all(|build| cfg_value(self, build) == Some(true))
+    }
+
     /// True when the predicate cannot hold without `test`.
     pub(super) fn requires_test(&self) -> bool {
         cfg_value_without_test(self) == Some(false)
@@ -221,21 +228,32 @@ fn parse_cfg_predicate(predicate: TokenStream, depth: usize) -> CfgPredicate {
     }
 }
 
+/// Whether `test` is set.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Build {
+    Production,
+    Test,
+}
+
 /// Evaluate a `cfg` predicate with `test` disabled; `None` means it depends on other configuration.
 fn cfg_value_without_test(predicate: &CfgPredicate) -> Option<bool> {
+    cfg_value(predicate, Build::Production)
+}
+
+fn cfg_value(predicate: &CfgPredicate, build: Build) -> Option<bool> {
     match predicate {
-        CfgPredicate::Test => Some(false),
+        CfgPredicate::Test => Some(build == Build::Test),
         CfgPredicate::Feature(_) | CfgPredicate::Other => None,
-        CfgPredicate::Not(inner) => cfg_value_without_test(inner).map(|value| !value),
-        CfgPredicate::All(items) => combine_cfg_values(items, CombineOp::All),
-        CfgPredicate::Any(items) => combine_cfg_values(items, CombineOp::Any),
+        CfgPredicate::Not(inner) => cfg_value(inner, build).map(|value| !value),
+        CfgPredicate::All(items) => combine_cfg_values(items, CombineOp::All, build),
+        CfgPredicate::Any(items) => combine_cfg_values(items, CombineOp::Any, build),
     }
 }
 
 /// Combine `all(...)` or `any(...)` arguments.
-fn combine_cfg_values(items: &[CfgPredicate], op: CombineOp) -> Option<bool> {
+fn combine_cfg_values(items: &[CfgPredicate], op: CombineOp, build: Build) -> Option<bool> {
     let deciding = op.deciding_value();
-    let values: Vec<Option<bool>> = items.iter().map(cfg_value_without_test).collect();
+    let values: Vec<Option<bool>> = items.iter().map(|item| cfg_value(item, build)).collect();
     if values.contains(&Some(deciding)) {
         Some(deciding)
     } else if values.contains(&None) {

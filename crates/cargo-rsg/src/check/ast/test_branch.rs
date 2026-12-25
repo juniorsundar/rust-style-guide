@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::ext::IdentExt as _;
+use syn::parse::Parser as _;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Arm, Attribute, Macro, Meta, Pat, Path, Variant};
@@ -39,12 +40,12 @@ pub(super) struct TestArms {
 
 struct PendingArm {
     crates: Vec<String>,
-    pattern: Needs,
+    pattern: PatternNames,
     finding: Diagnostic,
 }
 
 /// Which variant names a pattern spells, and how they combine.
-enum Needs {
+enum PatternNames {
     Name(String),
     /// A tuple, struct, or slice: a value matches only if every part does.
     Every(Vec<Self>),
@@ -52,7 +53,7 @@ enum Needs {
     Either(Vec<Self>),
 }
 
-impl Needs {
+impl PatternNames {
     /// True when only a value built from a test-only variant can match.
     fn test_only(&self, is_test_only: &impl Fn(&str) -> bool) -> bool {
         match self {
@@ -79,7 +80,7 @@ impl TestArms {
         }
         self.pending.push(PendingArm {
             crates: entry.prod_crates.clone(),
-            pattern: needs(&arm.pat),
+            pattern: pattern_names(&arm.pat),
             finding: finding(
                 entry,
                 attrs_line(&arm.attrs),
@@ -123,15 +124,16 @@ fn gate_mentions_test(attrs: &[Attribute]) -> bool {
 }
 
 /// The variant names a pattern spells, keeping how they are combined.
-fn needs(pattern: &Pat) -> Needs {
-    struct Parts(Vec<Needs>);
+fn pattern_names(pattern: &Pat) -> PatternNames {
+    struct Parts(Vec<PatternNames>);
     impl<'ast> Visit<'ast> for Parts {
         fn visit_pat(&mut self, part: &'ast Pat) {
-            self.0.push(needs(part));
+            self.0.push(pattern_names(part));
         }
         fn visit_path(&mut self, path: &'ast Path) {
             if let Some(segment) = path.segments.last() {
-                self.0.push(Needs::Name(segment.ident.unraw().to_string()));
+                self.0
+                    .push(PatternNames::Name(segment.ident.unraw().to_string()));
             }
         }
     }
@@ -139,12 +141,14 @@ fn needs(pattern: &Pat) -> Needs {
     let mut parts = Parts(Vec::new());
     visit::visit_pat(&mut parts, pattern);
     if let Pat::Ident(binding) = pattern {
-        parts.0.push(Needs::Name(binding.ident.unraw().to_string()));
+        parts
+            .0
+            .push(PatternNames::Name(binding.ident.unraw().to_string()));
     }
     if matches!(pattern, Pat::Or(_)) {
-        Needs::Either(parts.0)
+        PatternNames::Either(parts.0)
     } else {
-        Needs::Every(parts.0)
+        PatternNames::Every(parts.0)
     }
 }
 
@@ -205,15 +209,6 @@ pub(super) fn check_attribute(
     }
 }
 
-/// Which `#[cfg(...)]` attributes written inside a macro are reported.
-#[derive(Clone, Copy)]
-enum MacroGates {
-    /// `macro_rules!` may generate test modules, so only `not(test)` is a certain branch.
-    NotTest,
-    /// Every arm of `cfg_if!` is a branch.
-    AnyTest,
-}
-
 /// Check `cfg!(...)`, and the `cfg` gates written inside a macro's tokens.
 pub(super) fn check_macro(
     entry: &SourceFileEntry,
@@ -230,68 +225,49 @@ pub(super) fn check_macro(
         );
         return;
     }
+    // `macro_rules!` may generate test modules, so only code swapped out of test builds is a
+    // certain branch there. Every arm of `cfg_if!` is a branch.
     let gates = if name.is_some_and(|name| ident_is(name, "cfg_if")) {
-        MacroGates::AnyTest
+        Site::Code
     } else {
-        MacroGates::NotTest
+        Site::Item
     };
     search_tokens(entry, node.tokens.clone(), gates, diagnostics);
 }
 
-/// Macro arguments are unparsed tokens, so look for `cfg!(...)` and `#[cfg(...)]` among them.
+/// Macro arguments are unparsed tokens, so look for `cfg!(...)` and `#[...]` among them.
 fn search_tokens(
     entry: &SourceFileEntry,
     tokens: TokenStream,
-    gates: MacroGates,
+    gates: Site,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
-    for (index, token) in tokens.iter().enumerate() {
-        match token {
-            TokenTree::Group(group) => search_tokens(entry, group.stream(), gates, diagnostics),
-            TokenTree::Ident(name) if ident_is(name, "cfg") => {
-                if let (Some(TokenTree::Punct(bang)), Some(TokenTree::Group(args))) =
-                    (tokens.get(index + 1), tokens.get(index + 2))
-                    && bang.as_char() == '!'
-                    && args.delimiter() != Delimiter::None
-                {
-                    check_cfg_macro(entry, &args.stream(), name.span().start().line, diagnostics);
+    let mut pending = vec![tokens];
+    while let Some(stream) = pending.pop() {
+        let tokens: Vec<TokenTree> = stream.into_iter().collect();
+        for (index, token) in tokens.iter().enumerate() {
+            match token {
+                TokenTree::Group(group) => pending.push(group.stream()),
+                TokenTree::Ident(name) if ident_is(name, "cfg") => {
+                    if let (Some(TokenTree::Punct(bang)), Some(TokenTree::Group(args))) =
+                        (tokens.get(index + 1), tokens.get(index + 2))
+                        && bang.as_char() == '!'
+                        && args.delimiter() != Delimiter::None
+                    {
+                        let line = name.span().start().line;
+                        check_cfg_macro(entry, &args.stream(), line, diagnostics);
+                    }
                 }
-            }
-            TokenTree::Punct(hash) if hash.as_char() == '#' => {
-                if let Some(TokenTree::Group(attribute)) = tokens.get(index + 1) {
-                    check_macro_gate(entry, &attribute.stream(), gates, diagnostics);
+                TokenTree::Punct(hash) if hash.as_char() == '#' => {
+                    let attribute = tokens.get(index..index + 2).unwrap_or_default();
+                    let attribute = attribute.iter().cloned().collect::<TokenStream>();
+                    for attr in Attribute::parse_outer.parse2(attribute).unwrap_or_default() {
+                        check_attribute(entry, &attr, gates, diagnostics);
+                    }
                 }
+                TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_) => {}
             }
-            TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_) => {}
         }
-    }
-}
-
-/// Check the `cfg(...)` of a `#[...]` found among macro tokens.
-fn check_macro_gate(
-    entry: &SourceFileEntry,
-    attribute: &TokenStream,
-    gates: MacroGates,
-    diagnostics: &mut Vec<Diagnostic>,
-) {
-    let mut parts = attribute.clone().into_iter();
-    let (Some(TokenTree::Ident(name)), Some(TokenTree::Group(arguments))) =
-        (parts.next(), parts.next())
-    else {
-        return;
-    };
-    if !ident_is(&name, "cfg") {
-        return;
-    }
-    let predicate = parse_predicate(&arguments.stream());
-    let offends = match gates {
-        MacroGates::NotTest => predicate.negates_test(),
-        MacroGates::AnyTest => predicate.mentions_test(),
-    };
-    if offends {
-        let line = name.span().start().line;
-        report(entry, line, "compiles differently under test", diagnostics);
     }
 }
 
@@ -326,7 +302,9 @@ fn check_predicate(
         Site::Code if predicate.mentions_test() => "compiles differently under test",
         Site::Item | Site::BlockItem | Site::Arm | Site::Code => return,
     };
-    report(entry, line, offence, diagnostics);
+    if !predicate.always_holds() {
+        report(entry, line, offence, diagnostics);
+    }
 }
 
 fn report(entry: &SourceFileEntry, line: usize, offence: &str, diagnostics: &mut Vec<Diagnostic>) {

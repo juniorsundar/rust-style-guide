@@ -19,6 +19,7 @@ use crate::check::ast::cfg::{
 use crate::check::ast::comments::SourceComments;
 use crate::check::ast::discards::{self, Extent};
 use crate::check::ast::dyn_trait::{TypeAliasContext, check_dyn_trait_object};
+use crate::check::ast::macro_discards;
 use crate::check::ast::signatures::{check_function_signature, collect_into_path_params};
 use crate::check::ast::suppressions::{
     BANNED_LINT_GROUPS, extract_suppressions, find_unapproved_ignore_line,
@@ -552,9 +553,10 @@ impl<'ast> Visit<'ast> for AstVisitor<'_, 'ast> {
     fn visit_macro(&mut self, node: &'ast Macro) {
         if self.enforces_statement_rules() {
             test_branch::check_macro(self.entry, node, self.diagnostics);
-            discards::check_macro(
+            macro_discards::check_macro(
                 self.entry,
                 node.tokens.clone(),
+                &self.aliases,
                 &mut self.comments,
                 self.diagnostics,
             );

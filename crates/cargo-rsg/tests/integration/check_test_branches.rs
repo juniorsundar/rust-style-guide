@@ -124,6 +124,23 @@ macro_rules! generates_a_swap {
     };
 }
 
+extern "C" {
+    #[cfg(not(test))] //~
+    pub fn abs(value: i32) -> i32;
+}
+
+pub fn block_item() {
+    #[cfg(not(test))] //~
+    use std::fmt as _;
+}
+
+macro_rules! generates_a_module_swap {
+    () => {
+        #[cfg_attr(test, path = "fake.rs")] //~
+        pub mod hidden;
+    };
+}
+
 cfg_if::cfg_if! {
     if #[cfg(test)] { //~
         pub fn chosen() {}
@@ -170,6 +187,20 @@ pub mod support;
 
 #[cfg(all(test, unix))]
 pub fn only_in_unix_tests() {}
+
+// A predicate that holds with and without `test` gates nothing.
+#[cfg_attr(not(test), cfg(not(test)))]
+pub fn in_every_build() {}
+
+#[cfg_attr(test, cfg(test))]
+pub fn also_in_every_build() {}
+
+pub fn statement_in_every_build() {
+    #[cfg_attr(not(test), cfg(not(test)))]
+    std::hint::black_box(1_u8);
+    #[cfg_attr(test, cfg(any(test, feature = "x")))]
+    std::hint::black_box(2_u8);
+}
 
 #[cfg_attr(not(test), expect(dead_code, reason = "used by tests"))]
 pub fn kept() {}

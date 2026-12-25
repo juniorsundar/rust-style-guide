@@ -227,13 +227,14 @@ The comment goes on the lines directly above the statement or `match` arm, or af
 - A test-gated `match` arm whose pattern does not name a test-only variant.
 - `cfg_attr(test, path = "..")`, which swaps a whole module. `cfg_attr(.., cfg(..))` is judged as the `cfg` it amounts to.
 
-These stay allowed: `#[cfg(test)]` modules, items, methods, enum variants, and the arms for those variants; `cfg(any(test, feature = ".."))` on an item; other `cfg_attr(test, ..)` attributes such as `derive`; and `cfg_attr(not(test), ..)`.
+These stay allowed: `#[cfg(test)]` modules, items, methods, enum variants, and the arms for those variants; `cfg(any(test, feature = ".."))` on an item; other `cfg_attr(test, ..)` attributes such as `derive`; and `cfg_attr(not(test), ..)`. A predicate that holds in every build gates nothing and is not reported.
 
 These rules cannot see everything.
 
 - A value thrown away in another way: `let _name = f();`, a `match` whose arms are empty, a function of your own that ignores its argument, or `drop` passed as a function (`.map_err(drop)`). A `drop` renamed in another file is missed, and a function of your own named `drop` is mistaken for the standard one.
 - `.ok()` passed to a function as an argument, or followed by `?`.
-- Among a macro's arguments, the only discards checked are `let _ = ..` and `let _: T = ..`. A `#[cfg(test)]` on a statement or field written there is not reported outside `cfg_if!`.
+- A macro's arguments are checked for discards where they read as Rust expressions or statements. Elsewhere, such as a `macro_rules!` template that uses `$`, only `let _` statements are found. Nothing nested more than 64 groups deep in a macro is searched for discards.
+- A `#[cfg(test)]` on a statement or field written among a macro's arguments is not reported outside `cfg_if!`.
 - Whether the comment gives a good reason.
 - Tests told apart by other means: a Cargo feature that only tests enable, `cfg(debug_assertions)`, an environment variable, or a renamed `cfg!`.
 - An allowed `#[cfg(test)]` item that changes what production code resolves to, such as a `use` that shadows a glob import, or an inherent method that takes priority over a trait method.
