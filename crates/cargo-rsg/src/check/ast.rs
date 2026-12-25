@@ -76,6 +76,21 @@ pub(crate) fn check_ast_and_audit(
             continue;
         }
 
+        if entry.async_only {
+            let mut visitor = AstVisitor {
+                entry,
+                allow_ignored: &allow_ignored,
+                in_test_scope: false,
+                in_feature_gate: false,
+                mod_path: Vec::new(),
+                diagnostics,
+                audit: &mut audit,
+                first_async_sites: &mut first_async_sites,
+            };
+            visitor.visit_file(&syntax);
+            continue;
+        }
+
         if !entry.is_test_tree {
             let line_count = count_production_lines(&content, &syntax);
             if line_count > LARGE_FILE_LINE_THRESHOLD {
@@ -191,12 +206,21 @@ fn check_logic_free_parent(
 }
 
 fn has_external_child_mod(syntax: &File) -> bool {
-    syntax.items.iter().any(|item| {
-        matches!(
-            item,
-            Item::Mod(item_mod)
-                if item_mod.content.is_none() && !attrs_have_cfg_test(&item_mod.attrs)
-        )
+    items_have_non_test_external_child_mod(&syntax.items)
+}
+
+fn items_have_non_test_external_child_mod(items: &[Item]) -> bool {
+    items.iter().any(|item| {
+        let Item::Mod(item_mod) = item else {
+            return false;
+        };
+        if attrs_have_cfg_test(&item_mod.attrs) {
+            return false;
+        }
+        match &item_mod.content {
+            None => true,
+            Some((_, inner_items)) => items_have_non_test_external_child_mod(inner_items),
+        }
     })
 }
 
@@ -365,12 +389,23 @@ impl AstVisitor<'_> {
         if self.in_test_scope {
             return;
         }
-        self.first_async_sites
-            .entry(self.entry.crate_name.clone())
-            .or_insert_with(|| (self.entry.rel_path.clone(), line));
+        if self.entry.prod_crates.is_empty() {
+            self.first_async_sites
+                .entry(self.entry.crate_name.clone())
+                .or_insert_with(|| (self.entry.rel_path.clone(), line));
+        } else {
+            for crate_name in &self.entry.prod_crates {
+                self.first_async_sites
+                    .entry(crate_name.clone())
+                    .or_insert_with(|| (self.entry.rel_path.clone(), line));
+            }
+        }
     }
 
     fn record_attribute(&mut self, attr: &Attribute) {
+        if self.entry.async_only {
+            return;
+        }
         let mut parsed = Vec::new();
         extract_suppressions(attr, false, &mut parsed);
         for sup in parsed {
@@ -408,6 +443,9 @@ impl AstVisitor<'_> {
     }
 
     fn check_ignore_attr(&mut self, fn_name: &str, attrs: &[Attribute]) {
+        if self.entry.async_only {
+            return;
+        }
         let ignore_attr = attrs
             .iter()
             .find(|attr| path_is_ident(attr.path(), "ignore"));
@@ -658,20 +696,39 @@ fn parse_cfg_attr_suppressions(
     parse_cfg_attr_tokens(&list.tokens, line, cfg_test_gated, out);
 }
 
+/// Walk nested `cfg_attr(<predicate>, ...)` token lists, invoking `visitor` for each inner attribute.
+pub(crate) fn visit_cfg_attr_items(
+    tokens: &TokenStream,
+    cfg_test_gated: bool,
+    visitor: &mut impl FnMut(TokenStream, bool),
+) {
+    let test_gated = cfg_test_gated || predicate_requires_test(tokens);
+
+    for attr_tokens in split_at_commas(tokens.clone()).into_iter().skip(1) {
+        let mut iter = attr_tokens.clone().into_iter();
+        if let (Some(TokenTree::Ident(name)), Some(TokenTree::Group(args)), None) =
+            (iter.next(), iter.next(), iter.next())
+            && ident_is(&name, "cfg_attr")
+        {
+            visit_cfg_attr_items(&args.stream(), test_gated, visitor);
+        } else {
+            visitor(attr_tokens, test_gated);
+        }
+    }
+}
+
 fn parse_cfg_attr_tokens(
     tokens: &TokenStream,
     line: usize,
     cfg_test_gated: bool,
     out: &mut Vec<ParsedSuppression>,
 ) {
-    let test_gated = cfg_test_gated || predicate_requires_test(tokens);
-
-    for attr_tokens in split_at_commas(tokens.clone()).into_iter().skip(1) {
+    visit_cfg_attr_items(tokens, cfg_test_gated, &mut |attr_tokens, test_gated| {
         let mut iter = attr_tokens.into_iter();
         let (Some(TokenTree::Ident(name)), Some(TokenTree::Group(args)), None) =
             (iter.next(), iter.next(), iter.next())
         else {
-            continue;
+            return;
         };
 
         if ident_is(&name, "allow") {
@@ -680,16 +737,13 @@ fn parse_cfg_attr_tokens(
             {
                 out.push(sup);
             }
-        } else if ident_is(&name, "expect") {
-            if let Some(sup) =
+        } else if ident_is(&name, "expect")
+            && let Some(sup) =
                 parse_suppression_tokens(args.stream(), SuppressionKind::Expect, line, test_gated)
-            {
-                out.push(sup);
-            }
-        } else if ident_is(&name, "cfg_attr") {
-            parse_cfg_attr_tokens(&args.stream(), line, test_gated, out);
+        {
+            out.push(sup);
         }
-    }
+    });
 }
 
 /// Evaluate a `cfg` predicate with `test` disabled; `None` means it depends on other configuration.

@@ -1,10 +1,12 @@
 //! Source-tree naming, `mod.rs`, and generated-path discovery for `cargo rsg check`.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::check::modules::{target_root_kind_for_file, traverse_target_modules};
+use crate::check::modules::{
+    normalize_abs_path, target_root_kind_for_file, traverse_target_modules,
+};
 use crate::check::types::{CheckError, Diagnostic, Severity};
 use crate::reconcile::rel_to_root;
 use crate::workspace::{MemberCrate, WorkspaceInfo};
@@ -48,7 +50,7 @@ impl TargetRootKind {
     }
 }
 
-/// A non-generated Rust source file discovered under a non-exempt workspace member.
+/// A non-generated Rust source file discovered under a workspace member.
 #[derive(Debug, Clone)]
 pub(crate) struct SourceFileEntry {
     /// Absolute path on disk.
@@ -57,12 +59,24 @@ pub(crate) struct SourceFileEntry {
     pub(crate) rel_path: PathBuf,
     /// Owning Cargo package name.
     pub(crate) crate_name: String,
+    /// Non-exempt workspace members whose production targets compile this file.
+    pub(crate) prod_crates: Vec<String>,
+    /// True when the file is owned by an exempt crate and only scanned for non-exempt async usage.
+    pub(crate) async_only: bool,
     /// True when the file belongs to a test, bench, or example tree.
     pub(crate) is_test_tree: bool,
     /// Cargo target root classification for this file.
     pub(crate) target_root: TargetRootKind,
     /// True when the owning crate has at most one production `.rs` file.
     pub(crate) is_single_file_crate: bool,
+}
+
+struct DiscoveredFile {
+    abs_path: PathBuf,
+    is_non_src_tree: bool,
+    reaching_members: BTreeSet<usize>,
+    prod_members: BTreeSet<usize>,
+    test_members: BTreeSet<usize>,
 }
 
 /// Walk non-exempt member source trees, run naming/`mod.rs` checks, and return non-generated `.rs` files.
@@ -85,102 +99,301 @@ fn collect_sources(
         .map(|entry| normalize_rel_path(entry))
         .filter(|path| !path.as_os_str().is_empty())
         .collect();
+    let canonical_ws_root = fs::canonicalize(&ws.workspace_root).ok();
 
-    let mut files = Vec::new();
-    for member in &ws.members {
-        if member.is_exempt != exempt {
-            continue;
+    let member_roots: Vec<(PathBuf, Option<PathBuf>)> = ws
+        .members
+        .iter()
+        .map(|member| {
+            (
+                normalize_abs_path(&member.root_dir),
+                fs::canonicalize(&member.root_dir).ok(),
+            )
+        })
+        .collect();
+
+    let mut discovered: BTreeMap<PathBuf, DiscoveredFile> = BTreeMap::new();
+    for (member_idx, member) in ws.members.iter().enumerate() {
+        let other_roots = collect_other_member_roots(&member_roots, member_idx);
+        let mut dir_diagnostics = Vec::new();
+        let dir_diag_target = if !exempt && !member.is_exempt {
+            &mut *diagnostics
+        } else {
+            &mut dir_diagnostics
+        };
+        walk_member_standard_dirs(
+            ws,
+            member_idx,
+            member,
+            &other_roots,
+            &generated_prefixes,
+            dir_diag_target,
+            &mut discovered,
+        )?;
+
+        let traversal = traverse_target_modules(
+            ws,
+            member,
+            &generated_prefixes,
+            canonical_ws_root.as_deref(),
+        );
+        for abs_path in traversal.all_reachable {
+            let is_prod = traversal.prod_reachable.contains(&abs_path);
+            let is_test_only = traversal.test_only.contains(&abs_path);
+            let entry = upsert_discovered(&mut discovered, &ws.workspace_root, abs_path);
+            entry.reaching_members.insert(member_idx);
+            if is_prod {
+                entry.prod_members.insert(member_idx);
+            }
+            if is_test_only {
+                entry.test_members.insert(member_idx);
+            }
         }
-        collect_member_sources(ws, member, &generated_prefixes, diagnostics, &mut files)?;
     }
 
+    let mut files = build_source_entries(ws, &member_roots, discovered, exempt, diagnostics);
     files.sort_by(|left, right| left.rel_path.cmp(&right.rel_path));
     Ok(files)
 }
 
-fn collect_member_sources(
+fn collect_other_member_roots(
+    member_roots: &[(PathBuf, Option<PathBuf>)],
+    current_idx: usize,
+) -> HashSet<PathBuf> {
+    let mut roots = HashSet::new();
+    for (idx, (norm, canon)) in member_roots.iter().enumerate() {
+        if idx == current_idx {
+            continue;
+        }
+        roots.insert(norm.clone());
+        if let Some(canon_path) = canon {
+            roots.insert(canon_path.clone());
+        }
+    }
+    roots
+}
+
+fn walk_member_standard_dirs(
     ws: &WorkspaceInfo,
+    member_idx: usize,
     member: &MemberCrate,
+    other_roots: &HashSet<PathBuf>,
     generated_prefixes: &[PathBuf],
     diagnostics: &mut Vec<Diagnostic>,
-    out_files: &mut Vec<SourceFileEntry>,
+    discovered: &mut BTreeMap<PathBuf, DiscoveredFile>,
 ) -> Result<(), CheckError> {
     let mut roots = BTreeSet::new();
     for subdir in SOURCE_SUBDIRS {
         let candidate = member.root_dir.join(subdir);
-        if candidate.is_dir() {
+        if candidate.is_dir() && !is_other_member_root(&candidate, other_roots) {
             roots.insert(candidate);
         }
     }
 
-    let mut discovered_paths = BTreeSet::new();
     for root in &roots {
-        let is_test_tree = root
+        let is_non_src_tree = root
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| name != "src");
+        let mut walked = Vec::new();
         walk_source_dir(
             ws,
             member,
             root,
-            is_test_tree,
+            other_roots,
             generated_prefixes,
             diagnostics,
-            &mut discovered_paths,
+            &mut walked,
         )?;
+        for abs_path in walked {
+            let entry = upsert_discovered(discovered, &ws.workspace_root, abs_path);
+            entry.is_non_src_tree |= is_non_src_tree;
+            entry.reaching_members.insert(member_idx);
+        }
     }
 
-    let walked_files: HashSet<PathBuf> = discovered_paths
-        .iter()
-        .map(|(path, _)| path.clone())
-        .collect();
-    let traversal = traverse_target_modules(ws, member, generated_prefixes);
-    for abs_path in traversal.all_reachable {
-        if walked_files.contains(&abs_path) {
+    Ok(())
+}
+
+fn upsert_discovered<'a>(
+    discovered: &'a mut BTreeMap<PathBuf, DiscoveredFile>,
+    workspace_root: &Path,
+    abs_path: PathBuf,
+) -> &'a mut DiscoveredFile {
+    let key = fs::canonicalize(&abs_path).unwrap_or_else(|_| normalize_abs_path(&abs_path));
+    let entry = discovered.entry(key).or_insert_with(|| DiscoveredFile {
+        abs_path: abs_path.clone(),
+        is_non_src_tree: false,
+        reaching_members: BTreeSet::new(),
+        prod_members: BTreeSet::new(),
+        test_members: BTreeSet::new(),
+    });
+    if !entry.abs_path.starts_with(workspace_root) && abs_path.starts_with(workspace_root) {
+        entry.abs_path = abs_path;
+    }
+    entry
+}
+
+fn build_source_entries(
+    ws: &WorkspaceInfo,
+    member_roots: &[(PathBuf, Option<PathBuf>)],
+    discovered: BTreeMap<PathBuf, DiscoveredFile>,
+    exempt: bool,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Vec<SourceFileEntry> {
+    let mut files = Vec::new();
+    for (canonical_key, file) in discovered {
+        let owner_idx = resolve_owner_member(ws, member_roots, &file, &canonical_key);
+        let owner = &ws.members[owner_idx];
+        let is_test_tree =
+            file.prod_members.is_empty() && (file.is_non_src_tree || !file.test_members.is_empty());
+        let non_exempt_prod_crates: Vec<String> = file
+            .prod_members
+            .iter()
+            .filter(|&&idx| !ws.members[idx].is_exempt)
+            .map(|&idx| ws.members[idx].name.clone())
+            .collect();
+
+        let rel_path = rel_to_root(&ws.workspace_root, &file.abs_path);
+        let target_root = resolve_target_root_kind(ws, owner_idx, &file);
+
+        if exempt {
+            if owner.is_exempt {
+                files.push(SourceFileEntry {
+                    abs_path: file.abs_path,
+                    rel_path,
+                    crate_name: owner.name.clone(),
+                    prod_crates: Vec::new(),
+                    async_only: false,
+                    is_test_tree,
+                    target_root,
+                    is_single_file_crate: false,
+                });
+            }
             continue;
         }
-        let rel_path = rel_to_root(&ws.workspace_root, &abs_path);
-        check_rs_file_name(&abs_path, &rel_path, &member.name, diagnostics);
-        discovered_paths.insert((abs_path, false));
-    }
 
-    let member_start = out_files.len();
+        if owner.is_exempt {
+            if !non_exempt_prod_crates.is_empty() {
+                files.push(SourceFileEntry {
+                    abs_path: file.abs_path,
+                    rel_path,
+                    crate_name: owner.name.clone(),
+                    prod_crates: non_exempt_prod_crates,
+                    async_only: true,
+                    is_test_tree: false,
+                    target_root,
+                    is_single_file_crate: false,
+                });
+            }
+            continue;
+        }
 
-    for (abs_path, is_non_src_tree) in discovered_paths {
-        let rel_path = rel_to_root(&ws.workspace_root, &abs_path);
-        let target_root = target_root_kind_for_file(member, &abs_path);
-        let is_test_tree = !traversal.prod_reachable.contains(&abs_path)
-            && (is_non_src_tree || traversal.test_only.contains(&abs_path));
-        out_files.push(SourceFileEntry {
-            abs_path,
+        check_rs_file_name(&file.abs_path, &rel_path, &owner.name, diagnostics);
+        let prod_crates = if !non_exempt_prod_crates.is_empty() {
+            non_exempt_prod_crates
+        } else if !is_test_tree {
+            vec![owner.name.clone()]
+        } else {
+            Vec::new()
+        };
+        files.push(SourceFileEntry {
+            abs_path: file.abs_path,
             rel_path,
-            crate_name: member.name.clone(),
+            crate_name: owner.name.clone(),
+            prod_crates,
+            async_only: false,
             is_test_tree,
             target_root,
             is_single_file_crate: false,
         });
     }
 
-    let production_file_count = out_files[member_start..]
-        .iter()
-        .filter(|entry| !entry.is_test_tree)
-        .count();
-    let is_single_file_crate = production_file_count <= 1;
-    for entry in &mut out_files[member_start..] {
-        entry.is_single_file_crate = is_single_file_crate;
+    let mut prod_counts: HashMap<String, usize> = HashMap::new();
+    for entry in &files {
+        if !entry.is_test_tree && !entry.async_only {
+            *prod_counts.entry(entry.crate_name.clone()).or_insert(0) += 1;
+        }
+    }
+    for entry in &mut files {
+        let count = prod_counts.get(&entry.crate_name).copied().unwrap_or(0);
+        entry.is_single_file_crate = count <= 1;
     }
 
-    Ok(())
+    files
+}
+
+fn resolve_owner_member(
+    ws: &WorkspaceInfo,
+    member_roots: &[(PathBuf, Option<PathBuf>)],
+    file: &DiscoveredFile,
+    canonical_key: &Path,
+) -> usize {
+    let norm_file = normalize_abs_path(&file.abs_path);
+    let mut deepest: Option<(usize, usize)> = None;
+
+    for (idx, (norm_root, canon_root)) in member_roots.iter().enumerate() {
+        let depth = if norm_file.starts_with(norm_root) {
+            Some(norm_root.components().count())
+        } else if let Some(canon) = canon_root
+            && canonical_key.starts_with(canon)
+        {
+            Some(canon.components().count())
+        } else {
+            None
+        };
+        if let Some(d) = depth
+            && deepest.is_none_or(|(_, best_depth)| d > best_depth)
+        {
+            deepest = Some((idx, d));
+        }
+    }
+
+    if let Some((idx, _)) = deepest {
+        return idx;
+    }
+
+    file.reaching_members
+        .iter()
+        .copied()
+        .find(|&idx| !ws.members[idx].is_exempt)
+        .or_else(|| file.reaching_members.iter().copied().next())
+        .unwrap_or(0)
+}
+
+fn resolve_target_root_kind(
+    ws: &WorkspaceInfo,
+    owner_idx: usize,
+    file: &DiscoveredFile,
+) -> TargetRootKind {
+    let owner_kind = target_root_kind_for_file(&ws.members[owner_idx], &file.abs_path);
+    if owner_kind != TargetRootKind::None {
+        return owner_kind;
+    }
+    for &idx in &file.reaching_members {
+        let kind = target_root_kind_for_file(&ws.members[idx], &file.abs_path);
+        if kind != TargetRootKind::None {
+            return kind;
+        }
+    }
+    TargetRootKind::None
+}
+
+fn is_other_member_root(path: &Path, other_roots: &HashSet<PathBuf>) -> bool {
+    if other_roots.contains(path) || other_roots.contains(&normalize_abs_path(path)) {
+        return true;
+    }
+    fs::canonicalize(path).is_ok_and(|canon| other_roots.contains(&canon))
 }
 
 fn walk_source_dir(
     ws: &WorkspaceInfo,
     member: &MemberCrate,
     dir: &Path,
-    is_test_tree: bool,
+    other_roots: &HashSet<PathBuf>,
     generated_prefixes: &[PathBuf],
     diagnostics: &mut Vec<Diagnostic>,
-    out_paths: &mut BTreeSet<(PathBuf, bool)>,
+    out_paths: &mut Vec<PathBuf>,
 ) -> Result<(), CheckError> {
     let read_dir = fs::read_dir(dir).map_err(|source| CheckError::Io {
         path: dir.to_path_buf(),
@@ -204,6 +417,9 @@ fn walk_source_dir(
         }
 
         if path.is_dir() {
+            if is_other_member_root(&path, other_roots) {
+                continue;
+            }
             if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
                 if name.starts_with('.') {
                     continue;
@@ -214,14 +430,13 @@ fn walk_source_dir(
                 ws,
                 member,
                 &path,
-                is_test_tree,
+                other_roots,
                 generated_prefixes,
                 diagnostics,
                 out_paths,
             )?;
         } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
-            check_rs_file_name(&path, &rel_path, &member.name, diagnostics);
-            out_paths.insert((path, is_test_tree));
+            out_paths.push(path);
         }
     }
 

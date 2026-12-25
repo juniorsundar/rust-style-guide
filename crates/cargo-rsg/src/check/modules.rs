@@ -5,9 +5,9 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use syn::ext::IdentExt;
-use syn::{Attribute, Expr, ExprLit, Item, Lit, Meta};
+use syn::{Attribute, Expr, ExprLit, Item, Lit, Meta, MetaNameValue};
 
-use crate::check::ast::{attrs_have_cfg_test, path_is_ident};
+use crate::check::ast::{attrs_have_cfg_test, path_is_ident, visit_cfg_attr_items};
 use crate::check::source::{TargetRootKind, is_generated_path};
 use crate::reconcile::rel_to_root;
 use crate::workspace::{CrateTarget, MemberCrate, WorkspaceInfo};
@@ -25,6 +25,17 @@ struct FileMods {
     edges: Vec<ModEdge>,
 }
 
+struct PathAttr {
+    rel: String,
+    is_test: bool,
+    is_conditional: bool,
+}
+
+struct PathContext<'a> {
+    workspace_root: &'a Path,
+    canonical_workspace_root: Option<&'a Path>,
+}
+
 /// Reachability sets produced by traversing a member crate's Cargo target roots.
 pub(crate) struct TargetModuleTraversal {
     pub(crate) all_reachable: BTreeSet<PathBuf>,
@@ -37,7 +48,12 @@ pub(crate) fn traverse_target_modules(
     ws: &WorkspaceInfo,
     member: &MemberCrate,
     generated_prefixes: &[PathBuf],
+    canonical_workspace_root: Option<&Path>,
 ) -> TargetModuleTraversal {
+    let path_ctx = PathContext {
+        workspace_root: &ws.workspace_root,
+        canonical_workspace_root,
+    };
     let mut prod_reachable = HashSet::new();
     let mut test_reachable = HashSet::new();
     let mut queue: VecDeque<(PathBuf, bool, bool)> = VecDeque::new();
@@ -47,7 +63,7 @@ pub(crate) fn traverse_target_modules(
         if !is_prod && !is_test {
             continue;
         }
-        let Some(src_path) = resolve_existing_file(&target.src_path) else {
+        let Some(src_path) = resolve_existing_file(&target.src_path, &path_ctx) else {
             continue;
         };
         if is_prod {
@@ -65,14 +81,9 @@ pub(crate) fn traverse_target_modules(
             continue;
         }
         let (file_path, in_test_context, loaded_via_path) = state;
-        let rel_path = rel_to_root(&ws.workspace_root, &file_path);
-        if is_generated_path(&rel_path, generated_prefixes) {
-            continue;
-        }
-
         let file = file_cache
             .entry((file_path.clone(), loaded_via_path))
-            .or_insert_with(|| extract_file_mods(member, &file_path, loaded_via_path));
+            .or_insert_with(|| extract_file_mods(member, &file_path, loaded_via_path, &path_ctx));
 
         let is_test = in_test_context || file.is_cfg_test;
         for edge in &file.edges {
@@ -81,6 +92,12 @@ pub(crate) fn traverse_target_modules(
                 is_test || edge.is_test,
                 edge.via_path_attr,
             ));
+        }
+
+        // Follow children of generated files, but keep generated files themselves unreported.
+        let rel_path = rel_to_root(&ws.workspace_root, &file_path);
+        if is_generated_path(&rel_path, generated_prefixes) {
+            continue;
         }
         if is_test {
             test_reachable.insert(file_path);
@@ -123,7 +140,12 @@ fn target_contexts(target: &CrateTarget) -> (bool, bool) {
     (is_prod, is_test)
 }
 
-fn extract_file_mods(member: &MemberCrate, file_path: &Path, loaded_via_path: bool) -> FileMods {
+fn extract_file_mods(
+    member: &MemberCrate,
+    file_path: &Path,
+    loaded_via_path: bool,
+    path_ctx: &PathContext<'_>,
+) -> FileMods {
     let Ok(content) = fs::read_to_string(file_path) else {
         return FileMods::default();
     };
@@ -152,6 +174,7 @@ fn extract_file_mods(member: &MemberCrate, file_path: &Path, loaded_via_path: bo
         &mod_base_dir,
         false,
         false,
+        path_ctx,
         &mut edges,
     );
     FileMods {
@@ -166,6 +189,7 @@ fn collect_mod_edges(
     mod_base_dir: &Path,
     in_inline_mod: bool,
     in_cfg_test: bool,
+    path_ctx: &PathContext<'_>,
     out_edges: &mut Vec<ModEdge>,
 ) {
     let path_base_dir = if in_inline_mod {
@@ -179,58 +203,84 @@ fn collect_mod_edges(
             continue;
         };
         let mod_is_test = in_cfg_test || attrs_have_cfg_test(&item_mod.attrs);
-        let path_attr = extract_path_attr(&item_mod.attrs);
+        let ident = item_mod.ident.unraw().to_string();
+        let path_attrs = extract_path_attrs(&item_mod.attrs);
+        let has_unconditional_path = path_attrs.iter().any(|attr| !attr.is_conditional);
 
         if let Some((_, inner_items)) = &item_mod.content {
-            let next_dir = match path_attr {
-                Some(rel) => path_base_dir.join(rel),
-                None => mod_base_dir.join(item_mod.ident.unraw().to_string()),
-            };
-            collect_mod_edges(
-                inner_items,
-                file_dir,
-                &next_dir,
-                true,
-                mod_is_test,
-                out_edges,
-            );
-        } else if let Some(target) = resolve_out_of_line_mod(
-            path_base_dir,
-            mod_base_dir,
-            &item_mod.ident.unraw().to_string(),
-            path_attr.as_deref(),
-        ) {
-            out_edges.push(ModEdge {
-                target,
-                is_test: mod_is_test,
-                via_path_attr: path_attr.is_some(),
-            });
+            for attr in &path_attrs {
+                let next_dir = path_base_dir.join(&attr.rel);
+                collect_mod_edges(
+                    inner_items,
+                    file_dir,
+                    &next_dir,
+                    true,
+                    mod_is_test || attr.is_test,
+                    path_ctx,
+                    out_edges,
+                );
+            }
+            if !has_unconditional_path {
+                let next_dir = mod_base_dir.join(&ident);
+                collect_mod_edges(
+                    inner_items,
+                    file_dir,
+                    &next_dir,
+                    true,
+                    mod_is_test,
+                    path_ctx,
+                    out_edges,
+                );
+            }
+        } else {
+            for attr in &path_attrs {
+                if let Some(target) =
+                    resolve_existing_file(&path_base_dir.join(&attr.rel), path_ctx)
+                {
+                    out_edges.push(ModEdge {
+                        target,
+                        is_test: mod_is_test || attr.is_test,
+                        via_path_attr: true,
+                    });
+                }
+            }
+            if !has_unconditional_path
+                && let Some(target) = resolve_default_mod(mod_base_dir, &ident, path_ctx)
+            {
+                out_edges.push(ModEdge {
+                    target,
+                    is_test: mod_is_test,
+                    via_path_attr: false,
+                });
+            }
         }
     }
 }
 
-fn resolve_out_of_line_mod(
-    path_base_dir: &Path,
+fn resolve_default_mod(
     mod_base_dir: &Path,
     ident: &str,
-    path_attr: Option<&str>,
+    path_ctx: &PathContext<'_>,
 ) -> Option<PathBuf> {
-    if let Some(rel) = path_attr {
-        return resolve_existing_file(&path_base_dir.join(rel));
-    }
-    resolve_existing_file(&mod_base_dir.join(format!("{ident}.rs")))
-        .or_else(|| resolve_existing_file(&mod_base_dir.join(ident).join("mod.rs")))
+    resolve_existing_file(&mod_base_dir.join(format!("{ident}.rs")), path_ctx)
+        .or_else(|| resolve_existing_file(&mod_base_dir.join(ident).join("mod.rs"), path_ctx))
 }
 
-fn resolve_existing_file(candidate: &Path) -> Option<PathBuf> {
+fn resolve_existing_file(candidate: &Path, path_ctx: &PathContext<'_>) -> Option<PathBuf> {
+    let canonical = fs::canonicalize(candidate).ok()?;
+    if !canonical.is_file() {
+        return None;
+    }
     let normalized = normalize_abs_path(candidate);
-    if normalized.is_file() {
+    if fs::canonicalize(&normalized).ok().as_ref() == Some(&canonical) {
         return Some(normalized);
     }
-    if candidate.is_file() {
-        return fs::canonicalize(candidate).ok();
+    if let Some(canon_ws) = path_ctx.canonical_workspace_root
+        && let Ok(rel) = canonical.strip_prefix(canon_ws)
+    {
+        return Some(path_ctx.workspace_root.join(rel));
     }
-    None
+    Some(canonical)
 }
 
 pub(crate) fn normalize_abs_path(path: &Path) -> PathBuf {
@@ -247,30 +297,59 @@ pub(crate) fn normalize_abs_path(path: &Path) -> PathBuf {
     normalized
 }
 
-fn extract_path_attr(attrs: &[Attribute]) -> Option<String> {
-    attrs.iter().find_map(|attr| {
-        if !path_is_ident(attr.path(), "path") {
-            return None;
+fn extract_path_attrs(attrs: &[Attribute]) -> Vec<PathAttr> {
+    let mut out = Vec::new();
+    for attr in attrs {
+        if path_is_ident(attr.path(), "path") {
+            if let Meta::NameValue(nv) = &attr.meta
+                && let Some(rel) = path_name_value_str(nv)
+            {
+                out.push(PathAttr {
+                    rel,
+                    is_test: false,
+                    is_conditional: false,
+                });
+            }
+        } else if path_is_ident(attr.path(), "cfg_attr")
+            && let Meta::List(list) = &attr.meta
+        {
+            visit_cfg_attr_items(&list.tokens, false, &mut |attr_tokens, test_gated| {
+                if let Ok(nv) = syn::parse2::<MetaNameValue>(attr_tokens)
+                    && path_is_ident(&nv.path, "path")
+                    && let Some(rel) = path_name_value_str(&nv)
+                {
+                    out.push(PathAttr {
+                        rel,
+                        is_test: test_gated,
+                        is_conditional: true,
+                    });
+                }
+            });
         }
-        let Meta::NameValue(nv) = &attr.meta else {
-            return None;
-        };
-        let Expr::Lit(ExprLit {
-            lit: Lit::Str(lit_str),
-            ..
-        }) = &nv.value
-        else {
-            return None;
-        };
-        Some(lit_str.value())
-    })
+    }
+    out
+}
+
+fn path_name_value_str(nv: &MetaNameValue) -> Option<String> {
+    let Expr::Lit(ExprLit {
+        lit: Lit::Str(lit_str),
+        ..
+    }) = &nv.value
+    else {
+        return None;
+    };
+    Some(lit_str.value())
 }
 
 /// Classify whether `abs_path` is a Cargo target root for `member`.
 pub(crate) fn target_root_kind_for_file(member: &MemberCrate, abs_path: &Path) -> TargetRootKind {
+    let abs_canon = fs::canonicalize(abs_path).ok();
     let mut kind = TargetRootKind::None;
     for target in &member.targets {
-        if target.src_path == abs_path || normalize_abs_path(&target.src_path) == abs_path {
+        let matches = target.src_path == abs_path
+            || normalize_abs_path(&target.src_path) == abs_path
+            || (abs_canon.is_some() && fs::canonicalize(&target.src_path).ok() == abs_canon);
+        if matches {
             if kind == TargetRootKind::None {
                 kind = TargetRootKind::Other;
             }
