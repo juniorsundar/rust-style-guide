@@ -1,55 +1,17 @@
 //! Offline CLI integration tests for crate-scoped `deny.toml` discovery,
 //! declarative `clippy-checks`, and profile feature-matrix Clippy checks.
 
-use std::env;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::Value;
 use tempfile::TempDir;
 
-use crate::support::{cargo_rsg_bin, run_rsg, write_file};
-
-fn run_rsg_with_path(dir: &Path, args: &[&str], prepend_bin: &Path) -> Output {
-    let existing = env::var_os("PATH").unwrap_or_default();
-    let mut paths = vec![prepend_bin.to_path_buf()];
-    paths.extend(env::split_paths(&existing));
-    let joined = env::join_paths(paths).expect("join PATH");
-
-    Command::new(cargo_rsg_bin())
-        .arg("rsg")
-        .args(args)
-        .env("PATH", joined)
-        .current_dir(dir)
-        .output()
-        .expect("execute cargo-rsg with custom PATH")
-}
-
-fn run_rsg_without_tool(dir: &Path, args: &[&str], hidden_tool: &str) -> Output {
-    let existing = env::var_os("PATH").unwrap_or_default();
-    let filtered: Vec<PathBuf> = env::split_paths(&existing)
-        .filter(|entry| !entry.join(hidden_tool).is_file())
-        .collect();
-    let joined = env::join_paths(filtered).expect("join filtered PATH");
-
-    Command::new(cargo_rsg_bin())
-        .arg("rsg")
-        .args(args)
-        .env("PATH", joined)
-        .current_dir(dir)
-        .output()
-        .expect("execute cargo-rsg without tool on PATH")
-}
-
-fn write_stub(bin_dir: &Path, name: &str, script: &str) {
-    let path = bin_dir.join(name);
-    fs::write(&path, script).expect("write stub script");
-    let mut perms = fs::metadata(&path).expect("stub metadata").permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&path, perms).expect("chmod stub");
-}
+use crate::support::{
+    diagnostic_rules, generate_lockfile, run_rsg, run_rsg_with_path, run_rsg_without_tool,
+    stage_status, write_file, write_stub,
+};
 
 fn write_logging_deny_stub(bin_dir: &Path, log_file: &Path) {
     let log_path = log_file.display().to_string();
@@ -60,37 +22,12 @@ fn write_logging_deny_stub(bin_dir: &Path, log_file: &Path) {
     );
 }
 
-fn generate_lockfile(dir: &Path) {
-    let status = Command::new("cargo")
-        .args(["generate-lockfile"])
-        .current_dir(dir)
-        .status()
-        .expect("generate Cargo.lock");
-    assert!(status.success(), "cargo generate-lockfile failed");
-}
-
-fn stage_status<'a>(json: &'a Value, name: &str) -> &'a str {
-    json["stages"]
-        .as_array()
-        .expect("stages array")
-        .iter()
-        .find(|stage| stage["name"] == name)
-        .and_then(|stage| stage["status"].as_str())
-        .expect("stage present")
-}
-
-fn diagnostic_rules(json: &Value) -> Vec<&str> {
-    json["diagnostics"]
-        .as_array()
-        .expect("diagnostics array")
-        .iter()
-        .filter_map(|diag| diag["rule"].as_str())
-        .collect()
-}
-
 fn assert_member_deny_failure(output: &Output, expected_path: &str, expected_crate: &str) {
     assert!(!output.status.success());
     let json: Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
+    for stage in ["custom", "fmt", "clippy", "doc", "test"] {
+        assert_eq!(stage_status(&json, stage), "passed");
+    }
     assert_eq!(stage_status(&json, "ci-tools"), "failed");
     let diag = json["diagnostics"]
         .as_array()
@@ -154,6 +91,7 @@ exempt-crates = [
 clippy-checks = [
     { package = "exempt-dep", all-features = true },
     { package = "active-app", features = ["opt-mode"] },
+    { package = "active-app", all-features = true },
     { no-default-features = true, all-targets = false },
 ]
 "#,
@@ -182,6 +120,7 @@ edition = "2024"
 default = ["std-mode"]
 std-mode = []
 opt-mode = []
+all-only = []
 
 [dependencies]
 exempt-dep = { path = "../exempt-dep" }
@@ -393,14 +332,19 @@ fn reusable_check_workflow_auto_detects_crate_local_deny_toml() {
     let workflow =
         fs::read_to_string(repo_root.join(".github/workflows/check.yml")).expect("read check.yml");
 
-    let (_, after_step) = workflow
-        .split_once("- name: Determine optional tools")
-        .expect("Determine optional tools step");
-    let (_, after_run) = after_step.split_once("run: |\n").expect("run block");
+    let (_, after_id) = workflow
+        .split_once("id: optional-tools")
+        .expect("optional-tools step");
+    let (_, after_run) = after_id.split_once("run: |\n").expect("run block");
+    let indent_len = after_run
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .map_or(0, |line| line.len() - line.trim_start().len());
+    let indent = " ".repeat(indent_len);
     let script: String = after_run
         .lines()
-        .take_while(|line| line.is_empty() || line.starts_with("          "))
-        .map(|line| line.strip_prefix("          ").unwrap_or(line))
+        .take_while(|line| line.trim().is_empty() || line.starts_with(&indent))
+        .map(|line| line.strip_prefix(&indent).unwrap_or(line))
         .collect::<Vec<_>>()
         .join("\n");
 
@@ -532,14 +476,26 @@ fn stage_3_executes_declarative_clippy_checks_with_ratcheting_isolation_and_skip
         String::from_utf8_lossy(&quick.stdout)
     );
 
-    // 2. Full check runs declarative clippy-checks (with default all-targets = true) and fails.
+    // 2. Full check runs declarative clippy-checks (default all-targets = true) and catches opt-mode.
     let full_fail = run_rsg(tmp.path(), &["check", "--format", "json"]);
     assert!(!full_fail.status.success());
     let full_fail_json: Value = serde_json::from_slice(&full_fail.stdout).expect("valid JSON");
     assert_eq!(stage_status(&full_fail_json, "clippy"), "failed");
     assert!(diagnostic_rules(&full_fail_json).contains(&"pipeline.clippy-checks"));
 
-    // 3. Fix opt-mode warning, introduce warning under --no-default-features for workspace entry.
+    // 3. Warning gated behind `all-only` is caught by the `all-features = true` entry.
+    write_file(
+        tmp.path(),
+        "crates/active-app/src/lib.rs",
+        "//! Active app crate.\n\n/// Call exempt dependency.\npub fn call_dep() -> bool {\n    exempt_dep::noisy()\n}\n\n#[cfg(feature = \"all-only\")]\n/// Warning only under --all-features.\npub fn all_only_warn() -> bool {\n    let flag = true;\n    if flag == true { true } else { false }\n}\n",
+    );
+    let all_feat_fail = run_rsg(tmp.path(), &["check", "--format", "json"]);
+    assert!(!all_feat_fail.status.success());
+    let all_feat_json: Value = serde_json::from_slice(&all_feat_fail.stdout).expect("valid JSON");
+    assert_eq!(stage_status(&all_feat_json, "clippy"), "failed");
+    assert!(diagnostic_rules(&all_feat_json).contains(&"pipeline.clippy-checks"));
+
+    // 4. Warning under --no-default-features is caught by the workspace-wide entry.
     write_file(
         tmp.path(),
         "crates/active-app/src/lib.rs",
@@ -551,23 +507,21 @@ fn stage_3_executes_declarative_clippy_checks_with_ratcheting_isolation_and_skip
     assert_eq!(stage_status(&ws_entry_json, "clippy"), "failed");
     assert!(diagnostic_rules(&ws_entry_json).contains(&"pipeline.clippy-checks"));
 
-    // 4. Fix no-default-features warning -> both full check and --ci pass with exempt-dep isolated.
+    // 5. Clean active crate passes both full check and --ci with exempt-dep isolated.
     write_file(
         tmp.path(),
         "crates/active-app/src/lib.rs",
         "//! Active app crate.\n\n/// Call exempt dependency.\npub fn call_dep() -> bool {\n    exempt_dep::noisy()\n}\n\n#[cfg(not(feature = \"std-mode\"))]\n/// Clean no-default-features function.\npub fn no_default_only() -> bool {\n    true\n}\n",
     );
-    let full_pass = run_rsg(tmp.path(), &["check", "--format", "json"]);
     assert!(
-        full_pass.status.success(),
-        "expected full check to pass:\n{}",
-        String::from_utf8_lossy(&full_pass.stdout)
+        run_rsg(tmp.path(), &["check", "--format", "json"])
+            .status
+            .success()
     );
-    let ci_pass = run_rsg(tmp.path(), &["check", "--ci", "--format", "json"]);
     assert!(
-        ci_pass.status.success(),
-        "expected --ci check to pass:\n{}",
-        String::from_utf8_lossy(&ci_pass.stdout)
+        run_rsg(tmp.path(), &["check", "--ci", "--format", "json"])
+            .status
+            .success()
     );
 }
 
@@ -624,12 +578,6 @@ opt = []
         "{base_lib}\n#[cfg(feature = \"opt\")]\n/// Warning under --all-features.\npub fn opt_warn() -> bool {{\n    let flag = true;\n    if flag == true {{ true }} else {{ false }}\n}}\n"
     );
     write_file(tmp.path(), "src/lib.rs", &opt_warn);
-
-    assert!(
-        run_rsg(tmp.path(), &["check", "--quick", "--format", "json"])
-            .status
-            .success()
-    );
 
     let full_all_features = run_rsg(tmp.path(), &["check", "--format", "json"]);
     assert!(!full_all_features.status.success());

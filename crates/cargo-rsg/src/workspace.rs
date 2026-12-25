@@ -105,6 +105,13 @@ impl Default for ClippyCheck {
     }
 }
 
+impl ClippyCheck {
+    /// True when the entry combines mutually contradictory Cargo feature flags.
+    pub fn has_contradictory_features(&self) -> bool {
+        self.all_features && (self.no_default_features || !self.features.is_empty())
+    }
+}
+
 /// A ratcheting exemption entry for a legacy workspace member.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ExemptCrate {

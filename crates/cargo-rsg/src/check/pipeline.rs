@@ -1,17 +1,14 @@
 //! Subprocess stage runners for `cargo rsg check` (fmt, clippy, doc, test, and CI tools).
 
-use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 use std::process::Command;
 
 use crate::baselines::{Profile, profile_baseline};
+use crate::check::deny::run_deny_checks;
 use crate::check::types::{CheckError, Diagnostic, Severity, StageResult, StageStatus};
-use crate::reconcile::rel_to_root;
 use crate::workspace::{ClippyCheck, MemberCrate, WorkspaceInfo};
-
-const DENY_CHECK_SECTIONS: [&str; 4] = ["advisories", "bans", "licenses", "sources"];
 
 /// Run Stage 2 (`cargo fmt --all --check`, or scoped to non-exempt packages when ratcheting).
 pub(crate) fn run_fmt_stage(ws: &WorkspaceInfo, diagnostics: &mut Vec<Diagnostic>) -> StageResult {
@@ -357,188 +354,6 @@ pub(crate) fn run_ci_tools_stage(
     })
 }
 
-fn run_deny_checks(
-    ws: &WorkspaceInfo,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Result<bool, CheckError> {
-    let mut failed = false;
-    let mut deny_missing = false;
-
-    if ws.workspace_root.join("deny.toml").is_file() {
-        run_root_deny_check(ws, diagnostics, &mut failed, &mut deny_missing);
-    }
-
-    for member in &ws.members {
-        if member.is_exempt || member.root_dir == ws.workspace_root {
-            continue;
-        }
-        let deny_path = member.root_dir.join("deny.toml");
-        if !deny_path.is_file() {
-            continue;
-        }
-        run_member_deny_check(
-            ws,
-            member,
-            &deny_path,
-            diagnostics,
-            &mut failed,
-            &mut deny_missing,
-        )?;
-    }
-
-    Ok(failed)
-}
-
-fn run_root_deny_check(
-    ws: &WorkspaceInfo,
-    diagnostics: &mut Vec<Diagnostic>,
-    failed: &mut bool,
-    deny_missing: &mut bool,
-) {
-    match run_tool(&ws.workspace_root, "cargo-deny", &["check"], &[]) {
-        ToolOutcome::Passed => {}
-        ToolOutcome::Failed(output) => {
-            *failed = true;
-            diagnostics.push(stage_diagnostic(
-                "pipeline.cargo-deny",
-                format!("cargo-deny check failed: {output}"),
-                "Resolve dependency policy issues reported by cargo-deny.",
-            ));
-        }
-        ToolOutcome::Missing => {
-            *failed = true;
-            *deny_missing = true;
-            diagnostics.push(stage_diagnostic(
-                "pipeline.cargo-deny",
-                "cargo-deny is required when deny.toml exists in --ci mode".to_owned(),
-                "Install cargo-deny and ensure it is on PATH.",
-            ));
-        }
-    }
-}
-
-fn run_member_deny_check(
-    ws: &WorkspaceInfo,
-    member: &MemberCrate,
-    deny_path: &Path,
-    diagnostics: &mut Vec<Diagnostic>,
-    failed: &mut bool,
-    deny_missing: &mut bool,
-) -> Result<(), CheckError> {
-    let rel_deny = rel_to_root(&ws.workspace_root, deny_path);
-    let Some(sections) = parse_member_deny_sections(member, deny_path, &rel_deny, diagnostics)?
-    else {
-        *failed = true;
-        return Ok(());
-    };
-
-    if *deny_missing {
-        return Ok(());
-    }
-
-    let rel_manifest = rel_to_root(&ws.workspace_root, &member.manifest_path);
-    let mut args: Vec<OsString> = vec![
-        OsString::from("--manifest-path"),
-        rel_manifest.into_os_string(),
-        OsString::from("--config"),
-        rel_deny.clone().into_os_string(),
-        OsString::from("check"),
-    ];
-    args.extend(sections.iter().map(OsString::from));
-
-    match run_tool(&ws.workspace_root, "cargo-deny", &args, &[]) {
-        ToolOutcome::Passed => {}
-        ToolOutcome::Failed(output) => {
-            *failed = true;
-            diagnostics.push(Diagnostic {
-                rule: "pipeline.cargo-deny".to_owned(),
-                severity: Severity::Error,
-                path: Some(rel_deny),
-                line: None,
-                crate_name: Some(member.name.clone()),
-                message: format!(
-                    "crate-local cargo-deny check ({}) failed for crate `{}`: {output}",
-                    sections.join(", "),
-                    member.name
-                ),
-                help: Some("Resolve dependency policy issues reported by cargo-deny.".to_owned()),
-            });
-        }
-        ToolOutcome::Missing => {
-            *failed = true;
-            *deny_missing = true;
-            diagnostics.push(Diagnostic {
-                rule: "pipeline.cargo-deny".to_owned(),
-                severity: Severity::Error,
-                path: Some(rel_deny),
-                line: None,
-                crate_name: Some(member.name.clone()),
-                message: "cargo-deny is required when deny.toml exists in --ci mode".to_owned(),
-                help: Some("Install cargo-deny and ensure it is on PATH.".to_owned()),
-            });
-        }
-    }
-
-    Ok(())
-}
-
-fn parse_member_deny_sections(
-    member: &MemberCrate,
-    deny_path: &Path,
-    rel_deny: &Path,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Result<Option<Vec<&'static str>>, CheckError> {
-    let content = fs::read_to_string(deny_path).map_err(|source| CheckError::Io {
-        path: deny_path.to_path_buf(),
-        source,
-    })?;
-
-    let parsed: toml::Value = match toml::from_str(&content) {
-        Ok(val) => val,
-        Err(err) => {
-            diagnostics.push(Diagnostic {
-                rule: "pipeline.cargo-deny".to_owned(),
-                severity: Severity::Error,
-                path: Some(rel_deny.to_path_buf()),
-                line: None,
-                crate_name: Some(member.name.clone()),
-                message: format!(
-                    "invalid crate-local deny.toml for crate `{}`: {err}",
-                    member.name
-                ),
-                help: Some("Fix the TOML syntax in the crate-local deny.toml.".to_owned()),
-            });
-            return Ok(None);
-        }
-    };
-
-    let sections: Vec<&'static str> = DENY_CHECK_SECTIONS
-        .iter()
-        .copied()
-        .filter(|section| parsed.get(*section).is_some_and(toml::Value::is_table))
-        .collect();
-
-    if sections.is_empty() {
-        diagnostics.push(Diagnostic {
-            rule: "pipeline.cargo-deny".to_owned(),
-            severity: Severity::Error,
-            path: Some(rel_deny.to_path_buf()),
-            line: None,
-            crate_name: Some(member.name.clone()),
-            message: format!(
-                "crate-local deny.toml for crate `{}` declares none of the supported check tables (`advisories`, `bans`, `licenses`, `sources`)",
-                member.name
-            ),
-            help: Some(
-                "Declare at least one of `[advisories]`, `[bans]`, `[licenses]`, or `[sources]` in the crate-local deny.toml.".to_owned(),
-            ),
-        });
-        return Ok(None);
-    }
-
-    Ok(Some(sections))
-}
-
 fn run_semver_checks(
     ws: &WorkspaceInfo,
     diagnostics: &mut Vec<Diagnostic>,
@@ -628,7 +443,7 @@ fn build_declarative_clippy_args(
     entry: &ClippyCheck,
     locked: bool,
 ) -> Option<(Vec<String>, String)> {
-    if has_contradictory_features(entry) {
+    if entry.has_contradictory_features() {
         return None;
     }
 
@@ -685,21 +500,17 @@ fn build_declarative_clippy_args(
     Some((args, label))
 }
 
-fn has_contradictory_features(entry: &ClippyCheck) -> bool {
-    entry.all_features && (entry.no_default_features || !entry.features.is_empty())
-}
-
 fn has_exempt_members(ws: &WorkspaceInfo) -> bool {
     ws.members.iter().any(|member| member.is_exempt)
 }
 
-enum ToolOutcome {
+pub(super) enum ToolOutcome {
     Passed,
     Failed(String),
     Missing,
 }
 
-fn run_tool<S: AsRef<std::ffi::OsStr>>(
+pub(super) fn run_tool<S: AsRef<std::ffi::OsStr>>(
     dir: &Path,
     program: &str,
     args: &[S],
@@ -737,7 +548,7 @@ fn summarize_output(stdout: &[u8], stderr: &[u8]) -> String {
     lines.join("\n")
 }
 
-fn stage_diagnostic(rule: &str, message: String, help: &str) -> Diagnostic {
+pub(super) fn stage_diagnostic(rule: &str, message: String, help: &str) -> Diagnostic {
     Diagnostic {
         rule: rule.to_owned(),
         severity: Severity::Error,

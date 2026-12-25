@@ -1,8 +1,13 @@
 //! Shared helpers for offline `cargo-rsg` integration tests.
 
+use std::env;
 use std::fs;
-use std::path::Path;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+
+use serde_json::Value;
+use tempfile::TempDir;
 
 /// Path to the compiled `cargo-rsg` binary under test.
 pub(crate) fn cargo_rsg_bin() -> &'static str {
@@ -28,6 +33,97 @@ pub(crate) fn run_rsg(dir: &Path, args: &[&str]) -> Output {
     let mut cmd = Command::new(cargo_rsg_bin());
     cmd.arg("rsg").args(args).current_dir(dir);
     cmd.output().expect("execute cargo-rsg")
+}
+
+/// Run `cargo-rsg rsg <args...>` inside `dir` with `prepend_bin` prepended to `PATH`.
+pub(crate) fn run_rsg_with_path(dir: &Path, args: &[&str], prepend_bin: &Path) -> Output {
+    let existing = env::var_os("PATH").unwrap_or_default();
+    let mut paths = vec![prepend_bin.to_path_buf()];
+    paths.extend(env::split_paths(&existing));
+    let joined = env::join_paths(paths).expect("join PATH");
+
+    Command::new(cargo_rsg_bin())
+        .arg("rsg")
+        .args(args)
+        .env("PATH", joined)
+        .current_dir(dir)
+        .output()
+        .expect("execute cargo-rsg with custom PATH")
+}
+
+/// Run `cargo-rsg rsg <args...>` with `hidden_tool` masked out of `PATH` without removing
+/// sibling tools (such as `cargo` or `rustc`) that may share the same directory.
+pub(crate) fn run_rsg_without_tool(dir: &Path, args: &[&str], hidden_tool: &str) -> Output {
+    let existing = env::var_os("PATH").unwrap_or_default();
+    let mut shadow_dirs: Vec<TempDir> = Vec::new();
+    let mut filtered: Vec<PathBuf> = Vec::new();
+
+    for entry in env::split_paths(&existing) {
+        if !entry.join(hidden_tool).exists() {
+            filtered.push(entry);
+            continue;
+        }
+        let shadow = TempDir::new().expect("create shadow bin dir");
+        if let Ok(read_dir) = fs::read_dir(&entry) {
+            for item in read_dir.flatten() {
+                if item.file_name() == hidden_tool {
+                    continue;
+                }
+                let _ = symlink(item.path(), shadow.path().join(item.file_name()));
+            }
+        }
+        filtered.push(shadow.path().to_path_buf());
+        shadow_dirs.push(shadow);
+    }
+
+    let joined = env::join_paths(filtered).expect("join filtered PATH");
+    Command::new(cargo_rsg_bin())
+        .arg("rsg")
+        .args(args)
+        .env("PATH", joined)
+        .current_dir(dir)
+        .output()
+        .expect("execute cargo-rsg without tool on PATH")
+}
+
+/// Write an executable shell stub script into `bin_dir`.
+pub(crate) fn write_stub(bin_dir: &Path, name: &str, script: &str) {
+    let path = bin_dir.join(name);
+    fs::write(&path, script).expect("write stub script");
+    let mut perms = fs::metadata(&path).expect("stub metadata").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&path, perms).expect("chmod stub");
+}
+
+/// Generate a `Cargo.lock` in `dir` so `--locked` checks run offline.
+pub(crate) fn generate_lockfile(dir: &Path) {
+    let status = Command::new("cargo")
+        .args(["generate-lockfile"])
+        .current_dir(dir)
+        .status()
+        .expect("generate Cargo.lock");
+    assert!(status.success(), "cargo generate-lockfile failed");
+}
+
+/// Look up a named stage's status in a JSON `cargo rsg check` report.
+pub(crate) fn stage_status<'a>(json: &'a Value, name: &str) -> &'a str {
+    json["stages"]
+        .as_array()
+        .expect("stages array")
+        .iter()
+        .find(|stage| stage["name"] == name)
+        .and_then(|stage| stage["status"].as_str())
+        .expect("stage present")
+}
+
+/// Extract diagnostic rule identifiers from a JSON `cargo rsg check` report.
+pub(crate) fn diagnostic_rules(json: &Value) -> Vec<&str> {
+    json["diagnostics"]
+        .as_array()
+        .expect("diagnostics array")
+        .iter()
+        .filter_map(|diag| diag["rule"].as_str())
+        .collect()
 }
 
 /// Initialize a git repository in `dir` and commit all current files.

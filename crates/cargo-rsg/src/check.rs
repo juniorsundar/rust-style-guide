@@ -2,6 +2,7 @@
 
 mod ast;
 mod config;
+mod deny;
 mod diff;
 mod engine;
 mod manifest;
