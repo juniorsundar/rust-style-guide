@@ -72,10 +72,6 @@ fn core_panics_silent_errors_and_slicing_rejected() {
             "pub fn f(xs: &[u32]) -> u32 { *xs.get(0).unwrap() }",
         ),
         (
-            "let_underscore_must_use",
-            "pub fn f() { let _ = Result::<(), ()>::Ok(()); }",
-        ),
-        (
             "unused_result_ok",
             "pub fn f() { Result::<u32, ()>::Ok(1).ok(); }",
         ),
@@ -86,6 +82,19 @@ fn core_panics_silent_errors_and_slicing_rejected() {
     for (expected, body) in cases {
         assert_clippy_rejects(&[], "", body, expected);
     }
+
+    // Intentional `let _ =` on a `Result` is allowed now that `let_underscore_must_use` is removed.
+    let allowed = setup_crate(&[], "", "pub fn f() { let _ = Result::<(), ()>::Ok(()); }");
+    let output = Command::new("cargo")
+        .args(["clippy", "--all-targets", "--", "-D", "warnings"])
+        .current_dir(allowed.path())
+        .output()
+        .expect("run cargo clippy");
+    assert!(
+        output.status.success(),
+        "expected `let _ = Result` to pass under Universal Core:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]

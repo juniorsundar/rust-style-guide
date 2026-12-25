@@ -46,10 +46,14 @@ pub fn run_check(
     // Stage 1: Custom structural, AST, manifest, profile, and config checks.
     check_configs(&ws, &mut diagnostics)?;
     check_profiles(&ws, &mut diagnostics)?;
-    check_manifests(manifest_or_dir, &ws, &mut diagnostics)?;
+    let manifest_facts = check_manifests(manifest_or_dir, &ws, &mut diagnostics)?;
     let source_files = collect_and_check_sources(&ws, &mut diagnostics)?;
-    let (mut suppressions, large_files) =
-        check_ast_and_audit(&ws, &source_files, &mut diagnostics)?;
+    let (mut suppressions, large_files) = check_ast_and_audit(
+        &ws,
+        &source_files,
+        &manifest_facts.test_support_crates,
+        &mut diagnostics,
+    )?;
 
     let stage1_failed = !diagnostics.is_empty();
     stages.push(StageResult {

@@ -58,7 +58,6 @@ fn embedded_baselines_parse_and_match_spec() {
     for required_deny in [
         "unwrap_used",
         "panic",
-        "let_underscore_must_use",
         "unused_result_ok",
         "string_slice",
         "mem_forget",
@@ -74,6 +73,10 @@ fn embedded_baselines_parse_and_match_spec() {
             "expected clippy.{required_deny} = \"deny\""
         );
     }
+    assert!(
+        !clippy_lints.contains_key("let_underscore_must_use"),
+        "clippy.let_underscore_must_use must be removed from Universal Core baseline"
+    );
     assert_eq!(
         lints["workspace"]["lints"]["rust"]["unfulfilled_lint_expectations"].as_str(),
         Some("deny")
