@@ -594,3 +594,54 @@ opt = []
             .success()
     );
 }
+
+#[test]
+fn clippy_checks_rejects_unknown_keys_with_clear_error() {
+    let tmp = TempDir::new().expect("tempdir");
+    write_file(
+        tmp.path(),
+        "Cargo.toml",
+        r#"[workspace]
+members = ["crates/app"]
+resolver = "2"
+"#,
+    );
+    write_file(
+        tmp.path(),
+        "crates/app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    write_file(
+        tmp.path(),
+        "crates/app/src/lib.rs",
+        "//! App crate.\n\n/// Return one.\npub fn one() -> u32 {\n    1\n}\n",
+    );
+    assert!(run_rsg(tmp.path(), &["init"]).status.success());
+
+    // Inject a misspelled key (`all-feature` instead of `all-features`) into clippy-checks.
+    let manifest = fs::read_to_string(tmp.path().join("Cargo.toml")).expect("read Cargo.toml");
+    let with_typo = manifest.replace(
+        "[workspace.metadata.rust-style-guide]",
+        "[workspace.metadata.rust-style-guide]\nclippy-checks = [\n    { package = \"app\", all-feature = true },\n]",
+    );
+    write_file(tmp.path(), "Cargo.toml", &with_typo);
+
+    let out = run_rsg(tmp.path(), &["check", "--quick"]);
+    assert!(
+        !out.status.success(),
+        "expected misspelled key `all-feature` in clippy-checks to fail"
+    );
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        combined.contains("clippy-checks"),
+        "expected error to point at clippy-checks metadata, got:\n{combined}"
+    );
+    assert!(
+        combined.contains("all-feature"),
+        "expected error to name the unknown key `all-feature`, got:\n{combined}"
+    );
+}
