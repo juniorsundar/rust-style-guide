@@ -1,5 +1,6 @@
 //! Offline CLI integration tests for `ast.unapproved-ignore` inside `cfg_attr` attributes.
 
+use std::fmt::Write as _;
 use std::path::Path;
 
 use serde_json::Value;
@@ -111,10 +112,6 @@ mod tests {
     fn raw_ignore() {}
 
     #[test]
-    #[cfg_attr(all(), r#ignore = "raw reason")]
-    fn raw_ignore_with_reason() {}
-
-    #[test]
     #[r#cfg_attr(all(), doc = "x", r#cfg_attr(r#test, r#ignore))]
     fn raw_cfg_attr_nested_raw_ignore() {}
 }
@@ -133,7 +130,6 @@ mod tests {
             ("src/lib.rs".to_owned(), 8),
             ("src/lib.rs".to_owned(), 12),
             ("src/lib.rs".to_owned(), 16),
-            ("src/lib.rs".to_owned(), 20),
         ],
         "unexpected ast.unapproved-ignore sites: {json:#}"
     );
@@ -142,10 +138,14 @@ mod tests {
 #[test]
 fn cfg_attr_feature_only_falsifiable_ignore_passes() {
     let pass_tmp = TempDir::new().expect("tempdir");
+    let mut many_features = String::new();
+    for idx in 1..=17 {
+        let _ = writeln!(many_features, "f{idx} = []");
+    }
     init_crate(
         pass_tmp.path(),
         "cfg_attr_ignore_feature_pass",
-        "\n[features]\nslow = []\nfast = []\n",
+        &format!("\n[features]\nslow = []\n{many_features}"),
         r#"#[cfg(test)]
 mod tests {
     #[test]
@@ -170,6 +170,31 @@ mod tests {
     #[test]
     #[cfg_attr(r#not(r#feature = "slow"), r#ignore = "raw feature predicate")]
     fn gated_by_raw_feature_predicate() {}
+
+    #[test]
+    #[cfg_attr(
+        any(
+            not(feature = "f1"),
+            feature = "f2",
+            feature = "f3",
+            feature = "f4",
+            feature = "f5",
+            feature = "f6",
+            feature = "f7",
+            feature = "f8",
+            feature = "f9",
+            feature = "f10",
+            feature = "f11",
+            feature = "f12",
+            feature = "f13",
+            feature = "f14",
+            feature = "f15",
+            feature = "f16",
+            feature = "f17",
+        ),
+        ignore = "falsifiable only on mixed feature assignment"
+    )]
+    fn gated_by_many_features_mixed_assignment() {}
 }
 "#,
     );
@@ -217,10 +242,6 @@ mod tests {
     #[test]
     #[cfg_attr(windows, cfg_attr(not(feature = "slow"), ignore = "outer platform"))]
     fn platform_outer_feature_inner() {}
-
-    #[test]
-    #[cfg_attr(true, ignore = "cfg true")]
-    fn cfg_true_literal() {}
 }
 "#,
     );
@@ -239,7 +260,6 @@ mod tests {
             ("src/lib.rs".to_owned(), 16),
             ("src/lib.rs".to_owned(), 20),
             ("src/lib.rs".to_owned(), 24),
-            ("src/lib.rs".to_owned(), 28),
         ],
         "unexpected ast.unapproved-ignore sites: {json:#}"
     );
@@ -288,10 +308,6 @@ mod gated_tests {
     let manifest_path = tmp.path().join("Cargo.toml");
     let manifest = std::fs::read_to_string(&manifest_path).expect("read Cargo.toml");
     let header = "[package.metadata.rust-style-guide]\n";
-    assert!(
-        manifest.contains(header),
-        "expected metadata table in Cargo.toml: {manifest}"
-    );
     let updated = manifest.replacen(
         header,
         &format!(

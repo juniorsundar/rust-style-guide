@@ -25,6 +25,12 @@ use crate::workspace::WorkspaceInfo;
 /// Line-count threshold above which a non-blocking large-file hint is emitted.
 const LARGE_FILE_LINE_THRESHOLD: usize = 500;
 
+/// Maximum nesting depth for `cfg` / `cfg_attr` recursion on untrusted source files.
+const MAX_CFG_DEPTH: usize = 64;
+
+/// Maximum backtracking states explored when checking whether a feature-only `cfg` predicate can be falsified.
+const MAX_CFG_SOLVER_STEPS: usize = 65_536;
+
 /// Lint groups forbidden in `#[allow(...)]` and `#[expect(...)]` attributes.
 const BANNED_LINT_GROUPS: &[&str] = &[
     "warnings",
@@ -697,6 +703,7 @@ pub(crate) fn visit_cfg_attr_items(
     visit_cfg_attr_items_with_predicates(
         tokens,
         cfg_test_gated,
+        0,
         &mut predicates,
         &mut |attr_tokens, test_gated, _| visitor(attr_tokens, test_gated),
     );
@@ -705,14 +712,19 @@ pub(crate) fn visit_cfg_attr_items(
 fn visit_cfg_attr_items_with_predicates(
     tokens: &TokenStream,
     cfg_test_gated: bool,
+    depth: usize,
     predicates: &mut Vec<CfgPredicate>,
     visitor: &mut impl FnMut(TokenStream, bool, &[CfgPredicate]),
 ) {
+    if depth >= MAX_CFG_DEPTH {
+        return;
+    }
+
     let mut parts = split_at_commas(tokens.clone()).into_iter();
     let Some(predicate_tokens) = parts.next() else {
         return;
     };
-    let predicate = parse_cfg_predicate(predicate_tokens);
+    let predicate = parse_cfg_predicate(predicate_tokens, 0);
     let test_gated = cfg_test_gated || cfg_value_without_test(&predicate) == Some(false);
     predicates.push(predicate);
 
@@ -722,7 +734,13 @@ fn visit_cfg_attr_items_with_predicates(
             (iter.next(), iter.next(), iter.next())
             && ident_is(&name, "cfg_attr")
         {
-            visit_cfg_attr_items_with_predicates(&args.stream(), test_gated, predicates, visitor);
+            visit_cfg_attr_items_with_predicates(
+                &args.stream(),
+                test_gated,
+                depth + 1,
+                predicates,
+                visitor,
+            );
         } else {
             visitor(attr_tokens, test_gated, predicates.as_slice());
         }
@@ -747,6 +765,7 @@ fn find_unapproved_ignore_line(attrs: &[Attribute]) -> Option<usize> {
         visit_cfg_attr_items_with_predicates(
             &list.tokens,
             false,
+            0,
             &mut predicates,
             &mut |attr_tokens, _, enclosing_predicates| {
                 if !found_unapproved
@@ -803,7 +822,10 @@ enum CfgPredicate {
     Other,
 }
 
-fn parse_cfg_predicate(predicate: TokenStream) -> CfgPredicate {
+fn parse_cfg_predicate(predicate: TokenStream, depth: usize) -> CfgPredicate {
+    if depth >= MAX_CFG_DEPTH {
+        return CfgPredicate::Other;
+    }
     let mut tokens = predicate.into_iter();
     let Some(TokenTree::Ident(name)) = tokens.next() else {
         return CfgPredicate::Other;
@@ -829,7 +851,7 @@ fn parse_cfg_predicate(predicate: TokenStream) -> CfgPredicate {
         {
             let mut items = split_at_commas(args.stream()).into_iter();
             if let (Some(inner), None) = (items.next(), items.next()) {
-                CfgPredicate::Not(Box::new(parse_cfg_predicate(inner)))
+                CfgPredicate::Not(Box::new(parse_cfg_predicate(inner, depth + 1)))
             } else {
                 CfgPredicate::Other
             }
@@ -840,7 +862,7 @@ fn parse_cfg_predicate(predicate: TokenStream) -> CfgPredicate {
             CfgPredicate::All(
                 split_at_commas(args.stream())
                     .into_iter()
-                    .map(parse_cfg_predicate)
+                    .map(|item| parse_cfg_predicate(item, depth + 1))
                     .collect(),
             )
         }
@@ -850,7 +872,7 @@ fn parse_cfg_predicate(predicate: TokenStream) -> CfgPredicate {
             CfgPredicate::Any(
                 split_at_commas(args.stream())
                     .into_iter()
-                    .map(parse_cfg_predicate)
+                    .map(|item| parse_cfg_predicate(item, depth + 1))
                     .collect(),
             )
         }
@@ -892,26 +914,66 @@ fn predicates_allow_conditional_ignore(predicates: &[CfgPredicate]) -> bool {
         return false;
     }
 
-    if features.len() > 16 {
-        return [false, true].into_iter().any(|enabled| {
-            !predicates
-                .iter()
-                .all(|predicate| eval_in_test_build(predicate, &|_| enabled))
-        });
+    // Backtracking depth is bounded by `MAX_CFG_DEPTH` and total states by `MAX_CFG_SOLVER_STEPS`
+    // so adversarial predicates cannot cause stack overflow or exponential runtime; anything that
+    // exhausts the budget is conservatively rejected and requires `allow-ignored-tests`.
+    if features.len() > MAX_CFG_DEPTH {
+        return false;
     }
 
-    let combinations = 1u32 << features.len();
-    (0..combinations).any(|mask| {
-        let is_enabled = |name: &str| {
-            features
-                .iter()
-                .position(|feature| feature == name)
-                .is_some_and(|idx| (mask & (1u32 << idx)) != 0)
-        };
-        !predicates
-            .iter()
-            .all(|predicate| eval_in_test_build(predicate, &is_enabled))
-    })
+    let mut assignments = vec![None; features.len()];
+    let mut steps_remaining = MAX_CFG_SOLVER_STEPS;
+    can_falsify_predicates(
+        predicates,
+        &features,
+        &mut assignments,
+        0,
+        &mut steps_remaining,
+    )
+}
+
+fn can_falsify_predicates(
+    predicates: &[CfgPredicate],
+    features: &[String],
+    assignments: &mut [Option<bool>],
+    next_index: usize,
+    steps_remaining: &mut usize,
+) -> bool {
+    if *steps_remaining == 0 {
+        return false;
+    }
+    *steps_remaining -= 1;
+
+    let mut all_known_true = true;
+    for predicate in predicates {
+        match evaluate_in_test_build(predicate, features, assignments) {
+            Some(false) => return true,
+            Some(true) => {}
+            None => all_known_true = false,
+        }
+    }
+    if all_known_true || next_index >= features.len() {
+        return false;
+    }
+
+    for value in [false, true] {
+        if let Some(slot) = assignments.get_mut(next_index) {
+            *slot = Some(value);
+        }
+        if can_falsify_predicates(
+            predicates,
+            features,
+            assignments,
+            next_index + 1,
+            steps_remaining,
+        ) {
+            return true;
+        }
+    }
+    if let Some(slot) = assignments.get_mut(next_index) {
+        *slot = None;
+    }
+    false
 }
 
 fn collect_feature_only_names(predicate: &CfgPredicate, features: &mut Vec<String>) -> bool {
@@ -931,17 +993,42 @@ fn collect_feature_only_names(predicate: &CfgPredicate, features: &mut Vec<Strin
     }
 }
 
-fn eval_in_test_build(predicate: &CfgPredicate, is_enabled: &impl Fn(&str) -> bool) -> bool {
+fn evaluate_in_test_build(
+    predicate: &CfgPredicate,
+    features: &[String],
+    assignments: &[Option<bool>],
+) -> Option<bool> {
     match predicate {
-        CfgPredicate::Test | CfgPredicate::Other => true,
-        CfgPredicate::Feature(name) => is_enabled(name),
-        CfgPredicate::Not(inner) => !eval_in_test_build(inner, is_enabled),
-        CfgPredicate::All(items) => items
+        CfgPredicate::Test | CfgPredicate::Other => Some(true),
+        CfgPredicate::Feature(name) => features
             .iter()
-            .all(|item| eval_in_test_build(item, is_enabled)),
-        CfgPredicate::Any(items) => items
-            .iter()
-            .any(|item| eval_in_test_build(item, is_enabled)),
+            .position(|feature| feature == name)
+            .and_then(|idx| assignments.get(idx).copied().flatten()),
+        CfgPredicate::Not(inner) => {
+            evaluate_in_test_build(inner, features, assignments).map(|value| !value)
+        }
+        CfgPredicate::All(items) => {
+            let mut unknown = false;
+            for item in items {
+                match evaluate_in_test_build(item, features, assignments) {
+                    Some(false) => return Some(false),
+                    Some(true) => {}
+                    None => unknown = true,
+                }
+            }
+            (!unknown).then_some(true)
+        }
+        CfgPredicate::Any(items) => {
+            let mut unknown = false;
+            for item in items {
+                match evaluate_in_test_build(item, features, assignments) {
+                    Some(true) => return Some(true),
+                    Some(false) => {}
+                    None => unknown = true,
+                }
+            }
+            (!unknown).then_some(false)
+        }
     }
 }
 
@@ -960,7 +1047,7 @@ fn predicate_requires_test(args: &TokenStream) -> bool {
         .into_iter()
         .next()
         .is_some_and(|predicate| {
-            cfg_value_without_test(&parse_cfg_predicate(predicate)) == Some(false)
+            cfg_value_without_test(&parse_cfg_predicate(predicate, 0)) == Some(false)
         })
 }
 
