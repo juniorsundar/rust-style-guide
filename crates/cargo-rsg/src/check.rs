@@ -5,6 +5,7 @@ mod config;
 mod diff;
 mod engine;
 mod manifest;
+mod modules;
 mod pipeline;
 mod profiles;
 mod source;
