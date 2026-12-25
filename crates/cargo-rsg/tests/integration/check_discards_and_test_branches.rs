@@ -165,6 +165,14 @@ fn a_comment_above_or_after_the_statement_documents_one_discard() {
         true => _ = send(27),
         false => _ = send(28), //~
     }
+    send(kept); /* begins after code
+    and ends on its own line */
+    let _ = send(31); //~
+    let _glob = "/*";
+    // A string holding `/*` does not swallow this comment.
+    let _ = send(32);
+    // One comment covers one of the two.
+    let _pair = (|| _ = send(33), || _ = send(34)); //~
 }
 "#,
         UNDOCUMENTED,
@@ -596,9 +604,16 @@ fn test_trees_and_exempt_crates_give_no_findings() {
         String::from_utf8_lossy(&init.stderr)
     );
 
+    // A file of the exempt crate that the active crate also compiles.
+    write_file(
+        root,
+        "crates/active/src/lib.rs",
+        "#[path = \"../../legacy/src/shared.rs\"]\nmod shared;\n",
+    );
     let breaks_all_three =
         "pub fn run() {\n    let _ = std::fs::read(\"a\").ok();\n    let _ = cfg!(test);\n}\n";
-    write_file(root, "crates/legacy/src/lib.rs", breaks_all_three);
+    write_file(root, "crates/legacy/src/lib.rs", "mod shared;\n");
+    write_file(root, "crates/legacy/src/shared.rs", breaks_all_three);
     write_file(
         root,
         "crates/active/tests/integration/main.rs",
