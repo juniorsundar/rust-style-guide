@@ -221,13 +221,13 @@ The comment goes on the lines directly above the statement or `match` arm, or af
 
 - `cfg!(..)` naming `test`, including inside another macro's arguments.
 - `#[cfg(..)]` naming `test` on a statement, expression, struct field, field value, or parameter.
-- `#[cfg(..)]` with `test` under `not`, on any item, method, enum variant, or `match` arm, including one that `macro_rules!` generates.
+- A `#[cfg(..)]` on an item, method, enum variant, or `match` arm that can compile it into production and leave it out of test builds, such as `not(test)`, including one that `macro_rules!` generates.
 - A `#[cfg(..)]` naming `test` in `cfg_if!`.
 - An item declared inside a block for test builds only.
 - A test-gated `match` arm whose pattern does not name a test-only variant.
 - `cfg_attr(test, path = "..")`, which swaps a whole module. `cfg_attr(.., cfg(..))` is judged as the `cfg` it amounts to.
 
-These stay allowed: `#[cfg(test)]` modules, items, methods, enum variants, and the arms for those variants; `cfg(any(test, feature = ".."))` on an item; other `cfg_attr(test, ..)` attributes such as `derive`; and `cfg_attr(not(test), ..)`. A predicate that holds in every build gates nothing and is not reported.
+These stay allowed: `#[cfg(test)]` modules, items, methods, enum variants, and the arms for those variants; `cfg(any(test, feature = ".."))` on an item; other `cfg_attr(test, ..)` attributes such as `derive`; and `cfg_attr(not(test), ..)`. An attribute whose predicate holds in every build gates nothing and is not reported.
 
 These rules cannot see everything.
 

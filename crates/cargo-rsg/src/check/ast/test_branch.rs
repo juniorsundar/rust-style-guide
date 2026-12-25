@@ -119,7 +119,7 @@ fn gate_mentions_test(attrs: &[Attribute]) -> bool {
             return false;
         }
         let predicate = parse_predicate(&list.tokens);
-        predicate.mentions_test() && !predicate.negates_test()
+        predicate.mentions_test() && !predicate.swaps_out_of_tests()
     })
 }
 
@@ -209,10 +209,11 @@ pub(super) fn check_attribute(
     }
 }
 
-/// Check `cfg!(...)`, and the `cfg` gates written inside a macro's tokens.
+/// Check `cfg!(...)`, and the `cfg` gates among the tokens a macro call can run.
 pub(super) fn check_macro(
     entry: &SourceFileEntry,
     node: &Macro,
+    executed: TokenStream,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     let name = node.path.segments.last().map(|segment| &segment.ident);
@@ -232,7 +233,7 @@ pub(super) fn check_macro(
     } else {
         Site::Item
     };
-    search_tokens(entry, node.tokens.clone(), gates, diagnostics);
+    search_tokens(entry, executed, gates, diagnostics);
 }
 
 /// Macro arguments are unparsed tokens, so look for `cfg!(...)` and `#[...]` among them.
@@ -259,8 +260,13 @@ fn search_tokens(
                     }
                 }
                 TokenTree::Punct(hash) if hash.as_char() == '#' => {
-                    let attribute = tokens.get(index..index + 2).unwrap_or_default();
-                    let attribute = attribute.iter().cloned().collect::<TokenStream>();
+                    // `#![...]` is read like `#[...]`: both gate something.
+                    let inner = matches!(
+                        tokens.get(index + 1),
+                        Some(TokenTree::Punct(bang)) if bang.as_char() == '!'
+                    );
+                    let body = tokens.get(index + 1 + usize::from(inner));
+                    let attribute = std::iter::once(token).chain(body).cloned().collect();
                     for attr in Attribute::parse_outer.parse2(attribute).unwrap_or_default() {
                         check_attribute(entry, &attr, gates, diagnostics);
                     }
@@ -295,16 +301,16 @@ fn check_predicate(
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     let offence = match site {
-        Site::Item | Site::Arm if predicate.negates_test() => "is left out of test builds",
-        Site::BlockItem if predicate.negates_test() || predicate.requires_test() => {
+        Site::Item | Site::Arm if predicate.swaps_out_of_tests() => "is left out of test builds",
+        Site::BlockItem if predicate.swaps_out_of_tests() || predicate.requires_test() => {
             "declares something for test builds inside a block"
         }
-        Site::Code if predicate.mentions_test() => "compiles differently under test",
+        Site::Code if predicate.mentions_test() && !predicate.always_holds() => {
+            "compiles differently under test"
+        }
         Site::Item | Site::BlockItem | Site::Arm | Site::Code => return,
     };
-    if !predicate.always_holds() {
-        report(entry, line, offence, diagnostics);
-    }
+    report(entry, line, offence, diagnostics);
 }
 
 fn report(entry: &SourceFileEntry, line: usize, offence: &str, diagnostics: &mut Vec<Diagnostic>) {

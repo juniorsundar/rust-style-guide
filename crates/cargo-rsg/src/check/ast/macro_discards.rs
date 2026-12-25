@@ -20,6 +20,35 @@ use crate::check::types::Diagnostic;
 /// Deepest group nesting inside a macro that is still parsed and searched.
 const MAX_MACRO_NESTING: usize = 64;
 
+/// The tokens of a macro call that can end up running. `stringify!` only quotes its argument,
+/// and the matchers of `macro_rules!` are patterns.
+pub(super) fn executed_tokens(node: &Macro) -> TokenStream {
+    let name = node.path.segments.last().map(|segment| &segment.ident);
+    if name.is_some_and(|name| name == "stringify") {
+        TokenStream::new()
+    } else if name.is_some_and(|name| name == "macro_rules") {
+        transcribers(&node.tokens)
+    } else {
+        node.tokens.clone()
+    }
+}
+
+/// The group after each `=>` of a `macro_rules!` body.
+fn transcribers(body: &TokenStream) -> TokenStream {
+    let tokens: Vec<TokenTree> = body.clone().into_iter().collect();
+    tokens
+        .windows(3)
+        .filter_map(|window| match window {
+            [
+                TokenTree::Punct(equals),
+                TokenTree::Punct(arrow),
+                group @ TokenTree::Group(_),
+            ] if equals.as_char() == '=' && arrow.as_char() == '>' => Some(group.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Check the discards among a macro's arguments.
 pub(super) fn check_macro(
     entry: &SourceFileEntry,
@@ -172,7 +201,7 @@ impl<'ast> Visit<'ast> for InMacro<'_, '_> {
     }
 
     fn visit_macro(&mut self, node: &'ast Macro) {
-        self.search(node.tokens.clone());
+        self.search(executed_tokens(node));
     }
 }
 

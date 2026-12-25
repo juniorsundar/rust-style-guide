@@ -552,10 +552,11 @@ impl<'ast> Visit<'ast> for AstVisitor<'_, 'ast> {
 
     fn visit_macro(&mut self, node: &'ast Macro) {
         if self.enforces_statement_rules() {
-            test_branch::check_macro(self.entry, node, self.diagnostics);
+            let executed = macro_discards::executed_tokens(node);
+            test_branch::check_macro(self.entry, node, executed.clone(), self.diagnostics);
             macro_discards::check_macro(
                 self.entry,
-                node.tokens.clone(),
+                executed,
                 &self.aliases,
                 &mut self.comments,
                 self.diagnostics,

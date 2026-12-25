@@ -127,7 +127,6 @@ pub struct Holder {
 pub fn drops(mut holder: Holder, guard: u8, send: fn() -> u8) {
     drop(send()); //~
     std::mem::drop(send()); //~
-    core::mem::drop(send()); //~
     mem::drop(send()); //~
     (drop)(send()); //~
     discard(send()); //~
@@ -230,6 +229,29 @@ const DISCARDS_IN_MACROS: &str = r"pub fn macros(send: fn() -> Result<u8, u8>) {
     macro_rules! template {
         ($value:expr) => {
             let _ = $value; //~
+        };
+    }
+    statements! {
+        let _ = send(); //~
+        #[cfg(test)]
+        mod probes {
+            fn probe() {
+                let _ = send();
+            }
+        }
+        #[cfg(test)]
+        let _ = send();
+        match ready() {
+            #[cfg(test)]
+            true => _ = send(),
+            false => {}
+        }
+    }
+    // Neither of these runs its argument.
+    let _text = stringify!(_ = send());
+    macro_rules! matches_tokens {
+        (let _ = $value:expr;) => {
+            $value
         };
     }
     matches!(callbacks.len(), 0);

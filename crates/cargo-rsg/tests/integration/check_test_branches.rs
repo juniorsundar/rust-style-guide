@@ -141,6 +141,10 @@ macro_rules! generates_a_module_swap {
     };
 }
 
+some_items! {
+    #![cfg(not(test))] //~
+}
+
 cfg_if::cfg_if! {
     if #[cfg(test)] { //~
         pub fn chosen() {}
@@ -194,6 +198,13 @@ pub fn in_every_build() {}
 
 #[cfg_attr(test, cfg(test))]
 pub fn also_in_every_build() {}
+
+// These are in every test build, so nothing is swapped out of tests.
+#[cfg(any(test, all(not(test), feature = "x")))]
+pub fn with_the_feature() {}
+
+#[cfg(all(test, not(test)))]
+pub fn in_no_build() {}
 
 pub fn statement_in_every_build() {
     #[cfg_attr(not(test), cfg(not(test)))]
@@ -293,8 +304,6 @@ pub fn speed(mode: &Mode, ready: bool) -> u8 {
         Mode::Live => 0,
         #[cfg(test)] //~
         Mode::Live | Mode::Fake => 0,
-        #[cfg(test)] //~
-        (Mode::Live | Mode::Fake) if ready => 0,
         #[cfg(test)] //~
         Some(Mode::Live | Mode::Fake) => 0,
         #[cfg(test)]

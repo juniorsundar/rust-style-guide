@@ -74,6 +74,13 @@ impl CfgPredicate {
         self.has_test(Nots::Odd)
     }
 
+    /// True when the code can be compiled into production and still be left out of tests.
+    pub(super) fn swaps_out_of_tests(&self) -> bool {
+        self.negates_test()
+            && cfg_value(self, Build::Production) != Some(false)
+            && cfg_value(self, Build::Test) != Some(true)
+    }
+
     /// True when the predicate holds with and without `test`, whatever else is set.
     pub(super) fn always_holds(&self) -> bool {
         [Build::Production, Build::Test]
