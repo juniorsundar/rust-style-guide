@@ -288,3 +288,38 @@ fn parse_package_profiles(pkg: &RawPackage) -> Result<Vec<Profile>, DiscoveryErr
 
     Ok(parsed.into_iter().collect())
 }
+
+/// Build an advisory note when any exempt workspace member inherits `[lints] workspace = true`.
+pub(crate) fn exempt_workspace_lints_advisory(
+    ws: &WorkspaceInfo,
+) -> Result<Option<String>, (PathBuf, std::io::Error)> {
+    if ws.is_single_crate {
+        return Ok(None);
+    }
+
+    let mut inheriting = Vec::new();
+    for member in &ws.members {
+        if !member.is_exempt {
+            continue;
+        }
+        let content = std::fs::read_to_string(&member.manifest_path)
+            .map_err(|err| (member.manifest_path.clone(), err))?;
+        let inherits = content
+            .parse::<toml::Value>()
+            .ok()
+            .and_then(|val| val.get("lints")?.get("workspace")?.as_bool())
+            == Some(true);
+        if inherits {
+            inheriting.push(member.name.as_str());
+        }
+    }
+
+    if inheriting.is_empty() {
+        return Ok(None);
+    }
+
+    Ok(Some(format!(
+        "exempt crate(s) inheriting `[lints] workspace = true` ({}): workspace rustc deny lints still compile-check on these crates; temporarily removing `[lints] workspace = true` is safe because `cargo rsg sync` restores it when un-exempted",
+        inheriting.join(", ")
+    )))
+}

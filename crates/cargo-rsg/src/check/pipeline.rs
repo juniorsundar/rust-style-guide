@@ -9,9 +9,21 @@ use crate::baselines::Profile;
 use crate::check::types::{CheckError, Diagnostic, Severity, StageResult, StageStatus};
 use crate::workspace::WorkspaceInfo;
 
-/// Run Stage 2 (`cargo fmt --all --check`).
+/// Run Stage 2 (`cargo fmt --all --check`, or scoped to non-exempt packages when ratcheting).
 pub(crate) fn run_fmt_stage(ws: &WorkspaceInfo, diagnostics: &mut Vec<Diagnostic>) -> StageResult {
-    let args = ["fmt", "--all", "--check"];
+    let scoped = has_exempt_members(ws);
+    let mut args = vec!["fmt"];
+    if scoped {
+        args.push("--check");
+        for member in &ws.members {
+            if !member.is_exempt {
+                args.extend(["-p", member.name.as_str()]);
+            }
+        }
+    } else {
+        args.extend(["--all", "--check"]);
+    }
+
     match run_tool(&ws.workspace_root, "cargo", &args, &[]) {
         ToolOutcome::Passed => StageResult {
             stage: 2,
@@ -20,11 +32,18 @@ pub(crate) fn run_fmt_stage(ws: &WorkspaceInfo, diagnostics: &mut Vec<Diagnostic
             detail: None,
         },
         ToolOutcome::Failed(output) => {
-            diagnostics.push(stage_diagnostic(
-                "pipeline.fmt",
-                format!("cargo fmt --all --check failed: {output}"),
-                "Run `cargo fmt --all` to format the workspace.",
-            ));
+            let (message, help) = if scoped {
+                (
+                    format!("cargo fmt --check failed on non-exempt crates: {output}"),
+                    "Run `cargo fmt` on non-exempt crates to format them.",
+                )
+            } else {
+                (
+                    format!("cargo fmt --all --check failed: {output}"),
+                    "Run `cargo fmt --all` to format the workspace.",
+                )
+            };
+            diagnostics.push(stage_diagnostic("pipeline.fmt", message, help));
             StageResult {
                 stage: 2,
                 name: "fmt".to_owned(),
@@ -55,7 +74,16 @@ pub(crate) fn run_clippy_stage(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(StageResult, bool), CheckError> {
     let mut failed = false;
-    let mut clippy_args = vec!["clippy", "--workspace", "--all-targets"];
+    let mut clippy_args = vec!["clippy", "--workspace"];
+    if has_exempt_members(ws) {
+        for member in &ws.members {
+            if member.is_exempt {
+                clippy_args.extend(["--exclude", member.name.as_str()]);
+            }
+        }
+        clippy_args.push("--no-deps");
+    }
+    clippy_args.push("--all-targets");
     if locked {
         clippy_args.push("--locked");
     }
@@ -132,12 +160,15 @@ pub(crate) fn run_doc_stage(
     locked: bool,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> StageResult {
-    let mut args = vec![
-        "doc",
-        "--workspace",
-        "--no-deps",
-        "--document-private-items",
-    ];
+    let mut args = vec!["doc", "--workspace"];
+    if has_exempt_members(ws) {
+        for member in &ws.members {
+            if member.is_exempt {
+                args.extend(["--exclude", member.name.as_str()]);
+            }
+        }
+    }
+    args.extend(["--no-deps", "--document-private-items"]);
     if locked {
         args.push("--locked");
     }
@@ -332,6 +363,10 @@ fn run_semver_checks(
         }
     }
     Ok(failed)
+}
+
+fn has_exempt_members(ws: &WorkspaceInfo) -> bool {
+    ws.members.iter().any(|member| member.is_exempt)
 }
 
 enum ToolOutcome {

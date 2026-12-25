@@ -349,11 +349,26 @@ fn print_check_human(report: &CheckReport) {
 fn print_suppression_audit_human(report: &CheckReport) {
     let prod = &report.suppressions.production;
     let test = &report.suppressions.test;
-    println!(
-        "suppression audit: {} production, {} test",
-        prod.len(),
-        test.len()
-    );
+    let exempt_prod = &report.suppressions.exempt_production;
+    let exempt_test = &report.suppressions.exempt_test;
+    let has_exempt =
+        !report.exempt_crates.is_empty() || !exempt_prod.is_empty() || !exempt_test.is_empty();
+
+    if has_exempt {
+        println!(
+            "suppression audit: {} active production, {} active test, {} exempt production, {} exempt test",
+            prod.len(),
+            test.len(),
+            exempt_prod.len(),
+            exempt_test.len()
+        );
+    } else {
+        println!(
+            "suppression audit: {} production, {} test",
+            prod.len(),
+            test.len()
+        );
+    }
     if !prod.is_empty() {
         println!("  production:");
         for entry in prod {
@@ -363,6 +378,18 @@ fn print_suppression_audit_human(report: &CheckReport) {
     if !test.is_empty() {
         println!("  test:");
         for entry in test {
+            print_suppression_entry_human(entry);
+        }
+    }
+    if !exempt_prod.is_empty() {
+        println!("  exempt production:");
+        for entry in exempt_prod {
+            print_suppression_entry_human(entry);
+        }
+    }
+    if !exempt_test.is_empty() {
+        println!("  exempt test:");
+        for entry in exempt_test {
             print_suppression_entry_human(entry);
         }
     }
@@ -388,20 +415,26 @@ fn print_suppression_entry_human(entry: &crate::check::SuppressionEntry) {
 fn print_report(report: &ReconcileReport) {
     if report.changes.is_empty() {
         println!("cargo-rsg: all managed files are up to date.");
-        return;
+    } else {
+        let prefix = if report.dry_run { "[dry-run] " } else { "" };
+        for change in &report.changes {
+            let verb = match change.kind {
+                ChangeKind::Create => "create",
+                ChangeKind::Update => "update",
+                ChangeKind::Delete => "delete",
+            };
+            println!(
+                "{prefix}{verb} {} ({})",
+                change.path.display(),
+                change.reason
+            );
+        }
     }
 
-    let prefix = if report.dry_run { "[dry-run] " } else { "" };
-    for change in &report.changes {
-        let verb = match change.kind {
-            ChangeKind::Create => "create",
-            ChangeKind::Update => "update",
-            ChangeKind::Delete => "delete",
-        };
-        println!(
-            "{prefix}{verb} {} ({})",
-            change.path.display(),
-            change.reason
-        );
+    if !report.advisory_notes.is_empty() {
+        println!("advisory notes ({}):", report.advisory_notes.len());
+        for note in &report.advisory_notes {
+            println!("  - {note}");
+        }
     }
 }

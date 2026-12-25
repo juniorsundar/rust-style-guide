@@ -327,3 +327,105 @@ fn is_generated_path(rel_path: &Path, generated_prefixes: &[PathBuf]) -> bool {
         .iter()
         .any(|prefix| rel_path == prefix || rel_path.starts_with(prefix))
 }
+
+/// Collect non-generated `.rs` files under exempt workspace members without emitting Stage 1 diagnostics.
+pub(crate) fn collect_exempt_sources(
+    ws: &WorkspaceInfo,
+) -> Result<Vec<SourceFileEntry>, CheckError> {
+    let generated_prefixes: Vec<PathBuf> = ws
+        .metadata
+        .generated_paths
+        .iter()
+        .map(|entry| normalize_rel_path(entry))
+        .filter(|path| !path.as_os_str().is_empty())
+        .collect();
+
+    let mut files = Vec::new();
+    for member in &ws.members {
+        if !member.is_exempt {
+            continue;
+        }
+        let mut discovered_paths = BTreeSet::new();
+        for subdir in SOURCE_SUBDIRS {
+            let root = member.root_dir.join(subdir);
+            if !root.is_dir() {
+                continue;
+            }
+            let is_test_tree = *subdir != "src";
+            walk_exempt_dir(
+                ws,
+                &root,
+                is_test_tree,
+                &generated_prefixes,
+                &mut discovered_paths,
+            )?;
+        }
+
+        let src_dir = member.root_dir.join("src");
+        let src_rs_count = discovered_paths
+            .iter()
+            .filter(|(path, _)| path.starts_with(&src_dir))
+            .count();
+        let is_single_file_crate = src_rs_count <= 1;
+
+        for (abs_path, is_test_tree) in discovered_paths {
+            let rel_path = rel_to_root(&ws.workspace_root, &abs_path);
+            let target_root = target_root_kind_for_file(member, &abs_path);
+            files.push(SourceFileEntry {
+                abs_path,
+                rel_path,
+                crate_name: member.name.clone(),
+                is_test_tree,
+                target_root,
+                is_single_file_crate,
+            });
+        }
+    }
+
+    files.sort_by(|left, right| left.rel_path.cmp(&right.rel_path));
+    Ok(files)
+}
+
+fn walk_exempt_dir(
+    ws: &WorkspaceInfo,
+    dir: &Path,
+    is_test_tree: bool,
+    generated_prefixes: &[PathBuf],
+    out_paths: &mut BTreeSet<(PathBuf, bool)>,
+) -> Result<(), CheckError> {
+    let read_dir = fs::read_dir(dir).map_err(|source| CheckError::Io {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+
+    let mut entries = Vec::new();
+    for entry in read_dir {
+        let entry = entry.map_err(|source| CheckError::Io {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+        entries.push(entry.path());
+    }
+    entries.sort();
+
+    for path in entries {
+        let rel_path = rel_to_root(&ws.workspace_root, &path);
+        if is_generated_path(&rel_path, generated_prefixes) {
+            continue;
+        }
+        if path.is_dir() {
+            if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with('.'))
+            {
+                continue;
+            }
+            walk_exempt_dir(ws, &path, is_test_tree, generated_prefixes, out_paths)?;
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
+            out_paths.insert((path, is_test_tree));
+        }
+    }
+
+    Ok(())
+}

@@ -136,6 +136,12 @@ pub struct SuppressionAudit {
     pub production: Vec<SuppressionEntry>,
     /// Active suppressions found in test, bench, or example code.
     pub test: Vec<SuppressionEntry>,
+    /// Audit-only suppressions found in production code of exempt crates.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub exempt_production: Vec<SuppressionEntry>,
+    /// Audit-only suppressions found in test, bench, or example code of exempt crates.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub exempt_test: Vec<SuppressionEntry>,
 }
 
 /// Non-blocking informational hint for a large Rust source file.

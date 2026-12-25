@@ -612,3 +612,104 @@ fn path_to_string(path: &Path) -> String {
         .collect::<Vec<_>>()
         .join("::")
 }
+
+/// Run an audit-only AST suppression scan over exempt crate source files.
+///
+/// Emits zero Stage 1 diagnostics and does not record large-file hints.
+pub(crate) fn audit_exempt_suppressions(
+    files: &[SourceFileEntry],
+    audit: &mut SuppressionAudit,
+) -> Result<(), CheckError> {
+    for entry in files {
+        let content = fs::read_to_string(&entry.abs_path).map_err(|source| CheckError::Io {
+            path: entry.abs_path.clone(),
+            source,
+        })?;
+
+        let Ok(syntax) = syn::parse_file(&content) else {
+            continue;
+        };
+
+        if is_out_dir_include_file(&syntax) {
+            continue;
+        }
+
+        let mut visitor = ExemptSuppressionVisitor {
+            entry,
+            in_test_scope: entry.is_test_tree,
+            audit,
+        };
+        visitor.visit_file(&syntax);
+    }
+
+    audit.exempt_production.sort();
+    audit.exempt_test.sort();
+    Ok(())
+}
+
+struct ExemptSuppressionVisitor<'a> {
+    entry: &'a SourceFileEntry,
+    in_test_scope: bool,
+    audit: &'a mut SuppressionAudit,
+}
+
+impl<'ast> Visit<'ast> for ExemptSuppressionVisitor<'_> {
+    fn visit_attribute(&mut self, attr: &'ast Attribute) {
+        let mut parsed = Vec::new();
+        extract_suppressions(attr, false, &mut parsed);
+        for sup in parsed {
+            let target_bucket = if self.in_test_scope || sup.cfg_test_gated {
+                &mut self.audit.exempt_test
+            } else {
+                &mut self.audit.exempt_production
+            };
+            target_bucket.push(SuppressionEntry {
+                path: self.entry.rel_path.clone(),
+                line: sup.line,
+                crate_name: self.entry.crate_name.clone(),
+                kind: sup.kind,
+                lints: sup.lints,
+                reason: sup.reason,
+            });
+        }
+        visit::visit_attribute(self, attr);
+    }
+
+    fn visit_item_mod(&mut self, item_mod: &'ast ItemMod) {
+        let prev_test = self.in_test_scope;
+        if attrs_have_cfg_test(&item_mod.attrs) {
+            self.in_test_scope = true;
+        }
+        visit::visit_item_mod(self, item_mod);
+        self.in_test_scope = prev_test;
+    }
+
+    fn visit_item_fn(&mut self, item_fn: &'ast ItemFn) {
+        let prev_test = self.in_test_scope;
+        if attrs_have_cfg_test(&item_fn.attrs) || attrs_have_test_attr(&item_fn.attrs) {
+            self.in_test_scope = true;
+        }
+        visit::visit_item_fn(self, item_fn);
+        self.in_test_scope = prev_test;
+    }
+
+    fn visit_impl_item_fn(&mut self, item_fn: &'ast ImplItemFn) {
+        let prev_test = self.in_test_scope;
+        if attrs_have_cfg_test(&item_fn.attrs) || attrs_have_test_attr(&item_fn.attrs) {
+            self.in_test_scope = true;
+        }
+        visit::visit_impl_item_fn(self, item_fn);
+        self.in_test_scope = prev_test;
+    }
+
+    fn visit_item(&mut self, item: &'ast Item) {
+        let prev_test = self.in_test_scope;
+        if let Some(attrs) = item_attrs(item)
+            && attrs_have_cfg_test(attrs)
+        {
+            self.in_test_scope = true;
+        }
+        visit::visit_item(self, item);
+        self.in_test_scope = prev_test;
+    }
+}

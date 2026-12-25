@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use crate::baselines::{BaselineError, DENY_TOML, Profile, ProfileError};
-use crate::workspace::{DiscoveryError, WorkspaceInfo, discover_workspace};
+use crate::workspace::{
+    DiscoveryError, WorkspaceInfo, discover_workspace, exempt_workspace_lints_advisory,
+};
 
 /// Installed `cargo-rsg` crate version used as the pinned baseline version.
 pub const INSTALLED_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -76,6 +78,8 @@ pub struct ReconcileReport {
     pub dry_run: bool,
     /// Operational pointer snippet for `AGENTS.md` (populated by `init`).
     pub agent_snippet: Option<String>,
+    /// Non-blocking advisory notes emitted during reconciliation.
+    pub advisory_notes: Vec<String>,
 }
 
 /// Errors produced during `init` or `sync` reconciliation.
@@ -167,10 +171,18 @@ pub fn run_init(
         }
     }
 
+    let mut advisory_notes = Vec::new();
+    if let Some(note) = exempt_workspace_lints_advisory(&refreshed_ws)
+        .map_err(|(path, source)| ReconcileError::Io { path, source })?
+    {
+        advisory_notes.push(note);
+    }
+
     Ok(ReconcileReport {
         changes: combined_changes,
         dry_run: false,
         agent_snippet: Some(AGENT_INSTRUCTIONS_SNIPPET.to_owned()),
+        advisory_notes,
     })
 }
 
@@ -194,10 +206,18 @@ pub fn run_sync(
         apply_ops(&ops)?;
     }
 
+    let mut advisory_notes = Vec::new();
+    if let Some(note) = exempt_workspace_lints_advisory(&ws)
+        .map_err(|(path, source)| ReconcileError::Io { path, source })?
+    {
+        advisory_notes.push(note);
+    }
+
     Ok(ReconcileReport {
         changes: to_planned_changes(&ops),
         dry_run: options.dry_run,
         agent_snippet: None,
+        advisory_notes,
     })
 }
 
