@@ -191,10 +191,13 @@ fn check_logic_free_parent(
 }
 
 fn has_external_child_mod(syntax: &File) -> bool {
-    syntax
-        .items
-        .iter()
-        .any(|item| matches!(item, Item::Mod(item_mod) if item_mod.content.is_none()))
+    syntax.items.iter().any(|item| {
+        matches!(
+            item,
+            Item::Mod(item_mod)
+                if item_mod.content.is_none() && !attrs_have_cfg_test(&item_mod.attrs)
+        )
+    })
 }
 
 fn check_crate_root_suppressions(
@@ -237,7 +240,8 @@ fn check_crate_root_suppressions(
 }
 
 fn is_allowed_test_root_suppression(entry: &SourceFileEntry, sup: &ParsedSuppression) -> bool {
-    entry.target_root == TargetRootKind::TestBenchExample
+    entry.is_test_tree
+        && entry.target_root == TargetRootKind::TestBenchExample
         && sup.kind == SuppressionKind::Expect
         && sup.lints.len() == 1
         && sup.lints[0] == "clippy::disallowed_methods"
@@ -803,7 +807,7 @@ fn ident_is(ident: &Ident, expected: &str) -> bool {
     ident.unraw() == expected
 }
 
-fn path_is_ident(path: &Path, expected: &str) -> bool {
+pub(crate) fn path_is_ident(path: &Path, expected: &str) -> bool {
     path.get_ident()
         .is_some_and(|ident| ident_is(ident, expected))
 }

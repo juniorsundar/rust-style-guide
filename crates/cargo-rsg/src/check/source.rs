@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use syn::ext::IdentExt;
 use syn::{Attribute, Expr, ExprLit, Item, Lit, Meta};
 
-use crate::check::ast::attrs_have_cfg_test;
+use crate::check::ast::{attrs_have_cfg_test, path_is_ident};
 use crate::check::types::{CheckError, Diagnostic, Severity};
 use crate::reconcile::rel_to_root;
 use crate::workspace::{CrateTarget, MemberCrate, WorkspaceInfo};
@@ -64,7 +64,7 @@ pub(crate) struct SourceFileEntry {
     pub(crate) is_test_tree: bool,
     /// Cargo target root classification for this file.
     pub(crate) target_root: TargetRootKind,
-    /// True when the owning crate has only a single `.rs` file in `src/`.
+    /// True when the owning crate has at most one production `.rs` file.
     pub(crate) is_single_file_crate: bool,
 }
 
@@ -147,27 +147,30 @@ fn collect_member_sources(
         discovered_paths.insert((abs_path, false));
     }
 
-    let src_dir = member.root_dir.join("src");
-    let src_rs_count = discovered_paths
-        .iter()
-        .filter(|(path, _)| path.starts_with(&src_dir))
-        .count();
-    let is_single_file_crate = src_rs_count <= 1;
-    let test_only_src_modules = traversal.test_only;
+    let member_start = out_files.len();
 
     for (abs_path, is_non_src_tree) in discovered_paths {
         let rel_path = rel_to_root(&ws.workspace_root, &abs_path);
         let target_root = target_root_kind_for_file(member, &abs_path);
         let is_test_tree = !traversal.prod_reachable.contains(&abs_path)
-            && (is_non_src_tree || test_only_src_modules.contains(&abs_path));
+            && (is_non_src_tree || traversal.test_only.contains(&abs_path));
         out_files.push(SourceFileEntry {
             abs_path,
             rel_path,
             crate_name: member.name.clone(),
             is_test_tree,
             target_root,
-            is_single_file_crate,
+            is_single_file_crate: false,
         });
+    }
+
+    let production_file_count = out_files[member_start..]
+        .iter()
+        .filter(|entry| !entry.is_test_tree)
+        .count();
+    let is_single_file_crate = production_file_count <= 1;
+    for entry in &mut out_files[member_start..] {
+        entry.is_single_file_crate = is_single_file_crate;
     }
 
     Ok(())
@@ -409,7 +412,7 @@ fn normalize_abs_path(path: &Path) -> PathBuf {
 
 fn extract_path_attr(attrs: &[Attribute]) -> Option<String> {
     attrs.iter().find_map(|attr| {
-        if !attr.path().is_ident("path") {
+        if !path_is_ident(attr.path(), "path") {
             return None;
         }
         let Meta::NameValue(nv) = &attr.meta else {

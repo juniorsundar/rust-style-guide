@@ -732,3 +732,73 @@ fn ordinary_integration_test_tree_remains_test_code() {
         );
     }
 }
+
+#[test]
+fn custom_lib_root_counts_production_files_outside_src_for_logic_free_parent() {
+    let tmp = TempDir::new().expect("tempdir");
+    let manifest = "[package]\nname = \"custom_root_logic\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\npath = \"lib/root.rs\"\n";
+    write_file(tmp.path(), "Cargo.toml", manifest);
+    write_file(
+        tmp.path(),
+        "lib/root.rs",
+        "#[cfg(test)]\nmod tests;\n\npub fn answer() -> u32 {\n    42\n}\n",
+    );
+    write_file(tmp.path(), "lib/tests.rs", "#[test]\nfn runs() {}\n");
+    init_workspace(tmp.path());
+
+    let (_, json) = check_json(tmp.path(), &[]);
+    assert!(
+        !has_diag(&json, "ast.logic-free-parent", "lib/root.rs"),
+        "a lone production file may contain code: {:?}",
+        diagnostics(&json)
+    );
+
+    let updated = read_file(tmp.path(), "Cargo.toml")
+        + "\n[[bin]]\nname = \"tool\"\npath = \"app/entry.rs\"\n";
+    write_file(tmp.path(), "Cargo.toml", &updated);
+    write_file(tmp.path(), "app/entry.rs", "fn main() {}\n");
+    let (_, json) = check_json(tmp.path(), &[]);
+    assert!(
+        has_diag(&json, "ast.logic-free-parent", "lib/root.rs"),
+        "a second production file outside src/ makes the crate multi-file: {:?}",
+        diagnostics(&json)
+    );
+}
+
+#[test]
+fn raw_path_attribute_and_production_use_of_a_test_root_do_not_escape() {
+    let tmp = TempDir::new().expect("tempdir");
+    write_file(
+        tmp.path(),
+        "Cargo.toml",
+        "[package]\nname = \"shared_root\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    write_file(
+        tmp.path(),
+        "src/lib.rs",
+        "#[r#path = \"../extra/work.rs\"]\npub mod work;\n#[path = \"../tests/integration.rs\"]\nmod shared;\n",
+    );
+    write_file(
+        tmp.path(),
+        "extra/work.rs",
+        "pub async fn work() {\n    core::future::ready(()).await;\n}\n",
+    );
+    write_file(
+        tmp.path(),
+        "tests/integration.rs",
+        "#![expect(clippy::disallowed_methods, reason = \"only allowed in test builds\")]\n\n#[test]\nfn runs() {}\n",
+    );
+    init_workspace(tmp.path());
+
+    let (_, json) = check_json(tmp.path(), &[]);
+    for (rule, path) in [
+        ("profile.async-required", "extra/work.rs"),
+        ("ast.crate-root-suppression", "tests/integration.rs"),
+    ] {
+        assert!(
+            has_diag(&json, rule, path),
+            "expected `{rule}` at `{path}`; diagnostics: {:?}",
+            diagnostics(&json)
+        );
+    }
+}
