@@ -733,50 +733,62 @@ fn crate_root_suppression_allows_reasoned_disallowed_methods_expect_on_test_benc
     );
 }
 
-#[test]
-fn out_of_line_cfg_test_modules_and_nested_children_are_treated_as_test_code() {
-    let tmp = TempDir::new().expect("tempdir");
-    init_clean_single_crate(tmp.path(), "out_of_line_test_demo");
-
+fn seed_out_of_line_test_fixture(root: &Path) {
     write_file(
-        tmp.path(),
+        root,
         "src/lib.rs",
-        r#"mod prod;
-
-#[cfg(test)]
-mod checks;
-
-#[cfg(test)]
-#[path = "alt_harness.rs"]
-mod harness;
-
-pub use prod::answer;
-"#,
+        "mod prod;\n\n#[cfg(test)]\nmod checks;\n\n#[cfg(test)]\n#[path = \"alt_harness.rs\"]\nmod harness;\n\npub use prod::answer;\n",
     );
     write_file(
-        tmp.path(),
+        root,
         "src/prod.rs",
-        "pub fn answer() -> u32 {\n    42\n}\n",
+        "mod impl_mod;\n\n#[cfg(test)]\n#[path = \"prod_tests.rs\"]\nmod tests;\n\npub use impl_mod::answer;\n",
+    );
+    write_file(
+        root,
+        "src/prod/impl_mod.rs",
+        "pub fn answer() -> u32 {\n    42\n}\n\nmod inline_box {\n    #[cfg(test)]\n    #[path = \"inline_test.rs\"]\n    mod tests;\n}\n",
+    );
+    write_file(
+        root,
+        "src/prod_tests.rs",
+        "#[expect(dead_code, reason = \"sibling path-attr test helper\")]\nasync fn prod_test_helper() -> u32 {\n    async { 3 }.await\n}\n",
+    );
+    write_file(
+        root,
+        "src/prod/impl_mod/inline_box/inline_test.rs",
+        "#[expect(dead_code, reason = \"inline-mod path-attr test helper\")]\nasync fn inline_test_helper() -> u32 {\n    async { 4 }.await\n}\n",
     );
 
-    // Out-of-line #[cfg(test)] module (>500 lines, async fn, suppression, nested child).
     let mut checks_src = String::from(
         "mod nested;\n\n#[expect(dead_code, reason = \"out-of-line test helper\")]\nasync fn check_helper() -> u32 {\n    nested::deep_helper().await\n}\n",
     );
     for idx in 0..510 {
         writeln!(checks_src, "// test filler {idx}").expect("write filler");
     }
-    write_file(tmp.path(), "src/checks.rs", &checks_src);
+    write_file(root, "src/checks.rs", &checks_src);
     write_file(
-        tmp.path(),
+        root,
         "src/checks/nested.rs",
         "#[expect(dead_code, reason = \"nested out-of-line test helper\")]\npub(super) async fn deep_helper() -> u32 {\n    async { 1 }.await\n}\n",
     );
     write_file(
-        tmp.path(),
+        root,
         "src/alt_harness.rs",
-        "#[expect(dead_code, reason = \"path-attr test helper\")]\nasync fn harness_helper() -> u32 {\n    async { 2 }.await\n}\n",
+        "mod alt_nested;\n\n#[expect(dead_code, reason = \"path-attr test helper\")]\nasync fn harness_helper() -> u32 {\n    alt_nested::sibling_helper().await\n}\n",
     );
+    write_file(
+        root,
+        "src/alt_nested.rs",
+        "#[expect(dead_code, reason = \"child of path-attr test helper\")]\npub(super) async fn sibling_helper() -> u32 {\n    async { 2 }.await\n}\n",
+    );
+}
+
+#[test]
+fn out_of_line_cfg_test_modules_and_nested_children_are_treated_as_test_code() {
+    let tmp = TempDir::new().expect("tempdir");
+    init_clean_single_crate(tmp.path(), "out_of_line_test_demo");
+    seed_out_of_line_test_fixture(tmp.path());
 
     let (passed, json) = check_json(tmp.path(), &["--quick"]);
     assert!(
@@ -789,22 +801,22 @@ pub use prod::answer;
             .as_array()
             .expect("test suppressions")
             .len(),
-        3,
-        "all 3 out-of-line test suppressions must be audited as test: {json:#}"
+        6,
+        "all 6 out-of-line test suppressions must be audited as test: {json:#}"
     );
     assert_eq!(json["large_files"], serde_json::json!([]));
 
     // Negative: normal out-of-line production module with `async fn` must still fail.
     write_file(
         tmp.path(),
-        "src/prod.rs",
+        "src/prod/impl_mod.rs",
         "pub async fn answer() -> u32 {\n    async { 42 }.await\n}\n",
     );
     let (passed, json) = check_json(tmp.path(), &["--quick", "--fail-fast"]);
     assert!(!passed, "production out-of-line async module must fail");
     assert!(
         diagnostic_rules(&json).contains(&"profile.async-required".to_owned()),
-        "expected profile.async-required for src/prod.rs: {json:#}"
+        "expected profile.async-required for src/prod/impl_mod.rs: {json:#}"
     );
 }
 

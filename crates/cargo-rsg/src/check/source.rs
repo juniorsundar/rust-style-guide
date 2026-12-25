@@ -149,6 +149,12 @@ fn collect_member_sources(
     Ok(())
 }
 
+struct ModEdge {
+    target: PathBuf,
+    is_test: bool,
+    via_path_attr: bool,
+}
+
 fn classify_cfg_test_src_modules(
     member: &MemberCrate,
     discovered_paths: &BTreeSet<(PathBuf, bool)>,
@@ -164,8 +170,8 @@ fn classify_cfg_test_src_modules(
 
     let mut prod_reachable = HashSet::new();
     let mut test_reachable = HashSet::new();
-    let mut visited: HashSet<(PathBuf, bool)> = HashSet::new();
-    let mut queue: VecDeque<(PathBuf, bool)> = VecDeque::new();
+    let mut visited: HashSet<(PathBuf, bool, bool)> = HashSet::new();
+    let mut queue: VecDeque<(PathBuf, bool, bool)> = VecDeque::new();
 
     for path in &src_files {
         let root_kind = target_root_kind_for_file(member, path);
@@ -174,27 +180,28 @@ fn classify_cfg_test_src_modules(
             TargetRootKind::Lib | TargetRootKind::ProcMacro | TargetRootKind::Bin
         ) {
             prod_reachable.insert(path.clone());
-            visited.insert((path.clone(), false));
-            queue.push_back((path.clone(), false));
+            visited.insert((path.clone(), false, false));
+            queue.push_back((path.clone(), false, false));
         }
     }
 
-    let mut edge_cache: HashMap<PathBuf, Vec<(PathBuf, bool)>> = HashMap::new();
-    while let Some((file_path, in_test_context)) = queue.pop_front() {
-        let edges = edge_cache
-            .entry(file_path.clone())
-            .or_insert_with(|| extract_src_mod_edges(member, &file_path, &src_files))
-            .clone();
+    let mut edge_cache: HashMap<(PathBuf, bool), Vec<ModEdge>> = HashMap::new();
+    while let Some((file_path, in_test_context, loaded_via_path)) = queue.pop_front() {
+        let cache_key = (file_path.clone(), loaded_via_path);
+        let edges = edge_cache.entry(cache_key).or_insert_with(|| {
+            extract_src_mod_edges(member, &file_path, loaded_via_path, &src_files)
+        });
 
-        for (target, edge_is_test) in edges {
-            let next_is_test = in_test_context || edge_is_test;
+        for edge in edges {
+            let next_is_test = in_test_context || edge.is_test;
             if next_is_test {
-                test_reachable.insert(target.clone());
+                test_reachable.insert(edge.target.clone());
             } else {
-                prod_reachable.insert(target.clone());
+                prod_reachable.insert(edge.target.clone());
             }
-            if visited.insert((target.clone(), next_is_test)) {
-                queue.push_back((target, next_is_test));
+            let next_state = (edge.target.clone(), next_is_test, edge.via_path_attr);
+            if visited.insert(next_state.clone()) {
+                queue.push_back(next_state);
             }
         }
     }
@@ -208,40 +215,58 @@ fn classify_cfg_test_src_modules(
 fn extract_src_mod_edges(
     member: &MemberCrate,
     file_path: &Path,
+    loaded_via_path: bool,
     src_files: &HashSet<PathBuf>,
-) -> Vec<(PathBuf, bool)> {
+) -> Vec<ModEdge> {
     let Ok(content) = fs::read_to_string(file_path) else {
         return Vec::new();
     };
     let Ok(syntax) = syn::parse_file(&content) else {
         return Vec::new();
     };
-    let Some(parent) = file_path.parent() else {
+    let Some(file_dir) = file_path.parent() else {
         return Vec::new();
     };
 
-    let is_root_or_mod_rs = target_root_kind_for_file(member, file_path).is_crate_root()
+    let behaves_like_mod_rs = loaded_via_path
+        || target_root_kind_for_file(member, file_path).is_crate_root()
         || file_path.file_name().and_then(|name| name.to_str()) == Some("mod.rs");
-    let base_dir = if is_root_or_mod_rs {
-        parent.to_path_buf()
+    let mod_base_dir = if behaves_like_mod_rs {
+        file_dir.to_path_buf()
     } else if let Some(stem) = file_path.file_stem() {
-        parent.join(stem)
+        file_dir.join(stem)
     } else {
-        parent.to_path_buf()
+        file_dir.to_path_buf()
     };
 
     let mut edges = Vec::new();
-    collect_mod_edges(&syntax.items, &base_dir, false, src_files, &mut edges);
+    collect_mod_edges(
+        &syntax.items,
+        file_dir,
+        &mod_base_dir,
+        false,
+        false,
+        src_files,
+        &mut edges,
+    );
     edges
 }
 
 fn collect_mod_edges(
     items: &[Item],
-    base_dir: &Path,
+    file_dir: &Path,
+    mod_base_dir: &Path,
+    in_inline_mod: bool,
     in_cfg_test: bool,
     src_files: &HashSet<PathBuf>,
-    out_edges: &mut Vec<(PathBuf, bool)>,
+    out_edges: &mut Vec<ModEdge>,
 ) {
+    let path_base_dir = if in_inline_mod {
+        mod_base_dir
+    } else {
+        file_dir
+    };
+
     for item in items {
         let Item::Mod(item_mod) = item else {
             continue;
@@ -251,32 +276,46 @@ fn collect_mod_edges(
 
         if let Some((_, inner_items)) = &item_mod.content {
             let next_dir = match path_attr {
-                Some(rel) => base_dir.join(rel),
-                None => base_dir.join(item_mod.ident.to_string()),
+                Some(rel) => path_base_dir.join(rel),
+                None => mod_base_dir.join(item_mod.ident.to_string()),
             };
-            collect_mod_edges(inner_items, &next_dir, mod_is_test, src_files, out_edges);
-        } else if let Some(resolved) = resolve_out_of_line_mod(
-            base_dir,
+            collect_mod_edges(
+                inner_items,
+                file_dir,
+                &next_dir,
+                true,
+                mod_is_test,
+                src_files,
+                out_edges,
+            );
+        } else if let Some(target) = resolve_out_of_line_mod(
+            path_base_dir,
+            mod_base_dir,
             &item_mod.ident.to_string(),
             path_attr.as_deref(),
             src_files,
         ) {
-            out_edges.push((resolved, mod_is_test));
+            out_edges.push(ModEdge {
+                target,
+                is_test: mod_is_test,
+                via_path_attr: path_attr.is_some(),
+            });
         }
     }
 }
 
 fn resolve_out_of_line_mod(
-    base_dir: &Path,
+    path_base_dir: &Path,
+    mod_base_dir: &Path,
     ident: &str,
     path_attr: Option<&str>,
     src_files: &HashSet<PathBuf>,
 ) -> Option<PathBuf> {
     if let Some(rel) = path_attr {
-        return match_src_file(&base_dir.join(rel), src_files);
+        return match_src_file(&path_base_dir.join(rel), src_files);
     }
-    match_src_file(&base_dir.join(format!("{ident}.rs")), src_files)
-        .or_else(|| match_src_file(&base_dir.join(ident).join("mod.rs"), src_files))
+    match_src_file(&mod_base_dir.join(format!("{ident}.rs")), src_files)
+        .or_else(|| match_src_file(&mod_base_dir.join(ident).join("mod.rs"), src_files))
 }
 
 fn match_src_file(candidate: &Path, src_files: &HashSet<PathBuf>) -> Option<PathBuf> {
