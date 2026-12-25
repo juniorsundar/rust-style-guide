@@ -42,7 +42,7 @@ struct PendingArm {
 
 impl TestArms {
     pub(super) fn record_variant(&mut self, entry: &SourceFileEntry, variant: &Variant) {
-        if gate_mentions_test(&variant.attrs) {
+        if is_test_gate(&variant.attrs) {
             let name = variant.ident.unraw().to_string();
             for crate_name in &entry.prod_crates {
                 self.variants.insert((crate_name.clone(), name.clone()));
@@ -51,7 +51,7 @@ impl TestArms {
     }
 
     pub(super) fn record_arm(&mut self, entry: &SourceFileEntry, arm: &Arm) {
-        if !gate_mentions_test(&arm.attrs) {
+        if !is_test_gate(&arm.attrs) {
             return;
         }
         self.pending.push(PendingArm {
@@ -86,7 +86,7 @@ fn attrs_line(attrs: &[Attribute]) -> usize {
 }
 
 /// True for a `cfg` that names `test` and can only add code to test builds.
-fn gate_mentions_test(attrs: &[Attribute]) -> bool {
+fn is_test_gate(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
         let Meta::List(list) = &attr.meta else {
             return false;
@@ -123,7 +123,6 @@ fn named_paths(pattern: &Pat) -> Vec<String> {
     }
 }
 
-/// Check one `cfg` or `cfg_attr` attribute.
 pub(super) fn check_attribute(
     entry: &SourceFileEntry,
     attr: &Attribute,
@@ -165,7 +164,6 @@ pub(super) fn check_attribute(
     }
 }
 
-/// Check `cfg!(...)`.
 pub(super) fn check_macro(
     entry: &SourceFileEntry,
     node: &Macro,

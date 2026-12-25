@@ -163,6 +163,14 @@ mod helpers;
 #[cfg(any(test, feature = "testing"))]
 pub mod support;
 
+#[cfg_attr(feature = "testing", path = "alt.rs")]
+pub mod transport;
+
+pub trait Probed {
+    #[cfg(test)]
+    fn probe(&self);
+}
+
 #[cfg(all(test, unix))]
 pub fn only_in_unix_tests() {}
 

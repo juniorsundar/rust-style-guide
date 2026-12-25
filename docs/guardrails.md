@@ -215,7 +215,7 @@ A discard is any of these.
 - A pattern with `_` or `..` that binds no name, such as `(_, _) = ..` or `let (..) = ..`. A `let .. else` tests its value and is not a discard.
 - `drop(..)`, unless its argument is a variable, a field, or a tuple of those. `drop(guard)`, `drop(self.field)`, and `drop((left, right))` only end a value early.
 
-The comment is a `//` comment containing a letter or a digit, on the lines directly above the statement or `match` arm, or after it on the same line. One comment covers one discard. Block comments, doc comments, a comment after the previous statement, and a comment separated by a blank line do not count.
+The comment is a `//` comment containing a letter or a digit, on the lines directly above the statement or `match` arm, or after it on the same line. One comment covers one discard. Block comments, doc comments, a `//` line that contains `*/`, a comment after the previous statement, and a comment separated by a blank line do not count.
 
 `ast.no-test-branch` rejects each of these.
 

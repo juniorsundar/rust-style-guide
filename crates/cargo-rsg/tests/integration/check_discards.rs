@@ -98,6 +98,9 @@ fn a_comment_above_or_after_the_statement_documents_one_discard() {
         true => _ = send(27),
         false => _ = send(28), //~
     }
+    /*
+// the closing line of a block comment */
+    let _ = send(29); //~
     let _url = "
 // inside a string that spans lines";
     let _ = send(31); //~
@@ -122,6 +125,7 @@ pub struct Holder {
 pub fn drops(mut holder: Holder, guard: u8, send: fn() -> u8) {
     drop(send()); //~
     std::mem::drop(send()); //~
+    core::mem::drop(send()); //~
     mem::drop(send()); //~
     (drop)(send()); //~
     discard(send()); //~

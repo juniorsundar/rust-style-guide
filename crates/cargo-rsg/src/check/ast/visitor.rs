@@ -43,10 +43,7 @@ impl ProdRuleScope {
     }
 
     fn checks_statements(self) -> bool {
-        match self {
-            Self::Disabled => false,
-            Self::SignaturesOnly | Self::Full => true,
-        }
+        self.checks_signatures()
     }
 
     fn checks_no_dyn(self) -> bool {

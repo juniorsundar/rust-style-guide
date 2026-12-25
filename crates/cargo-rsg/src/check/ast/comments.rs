@@ -69,10 +69,11 @@ impl SourceComments {
 
 /// Stop a later line of a multi-line string from reading as a comment, keeping its columns.
 fn hide_string_lines(source: &str, lines: &mut [String]) {
-    let mut pending: Vec<TokenTree> = TokenStream::from_str(source)
-        .into_iter()
-        .flatten()
-        .collect();
+    // `syn` has already parsed the file, so it lexes.
+    let Ok(tokens) = TokenStream::from_str(source) else {
+        return;
+    };
+    let mut pending: Vec<TokenTree> = tokens.into_iter().collect();
     while let Some(token) = pending.pop() {
         if let TokenTree::Group(group) = token {
             pending.extend(group.stream());
@@ -87,10 +88,14 @@ fn hide_string_lines(source: &str, lines: &mut [String]) {
     }
 }
 
-/// True for a `//` line that is not a doc comment.
+/// True for a `//` line that is not a doc comment. A line with `*/` may close a block
+/// comment, so it does not count either.
 fn is_comment(line: &str) -> bool {
     let line = line.trim_start();
-    line.starts_with("//") && !line.starts_with("///") && !line.starts_with("//!")
+    line.starts_with("//")
+        && !line.starts_with("///")
+        && !line.starts_with("//!")
+        && !line.contains("*/")
 }
 
 fn has_text(comment: &str) -> bool {
