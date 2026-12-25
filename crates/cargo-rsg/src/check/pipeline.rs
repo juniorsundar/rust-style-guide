@@ -361,7 +361,7 @@ fn run_semver_checks(
         if member.is_exempt || !member.profiles.contains(&Profile::Library) {
             continue;
         }
-        if !is_publishable(&member.manifest_path)? {
+        if !is_publishable(ws, &member.manifest_path)? {
             continue;
         }
         let args = ["check-release", "--package", member.name.as_str()];
@@ -567,23 +567,40 @@ fn has_cargo_features(manifest_path: &Path) -> Result<bool, CheckError> {
         .is_some_and(|features| !features.is_empty()))
 }
 
-fn is_publishable(manifest_path: &Path) -> Result<bool, CheckError> {
-    let table = read_manifest_toml(manifest_path)?;
-    let Some(publish) = table
+fn is_publishable(ws: &WorkspaceInfo, manifest_path: &Path) -> Result<bool, CheckError> {
+    let manifest = read_manifest_toml(manifest_path)?;
+    let publish = manifest
         .get("package")
-        .and_then(toml::Value::as_table)
-        .and_then(|pkg| pkg.get("publish"))
-    else {
-        return Ok(true);
-    };
+        .and_then(|package| package.get("publish"));
+    let is_inherited = publish
+        .and_then(|value| value.get("workspace"))
+        .and_then(toml::Value::as_bool)
+        == Some(true);
+    if !is_inherited {
+        return Ok(publish_value_allows_release(publish));
+    }
+
+    let root_manifest = read_manifest_toml(&ws.workspace_root.join("Cargo.toml"))?;
+    let inherited = root_manifest
+        .get("workspace")
+        .and_then(|workspace| workspace.get("package"))
+        .and_then(|package| package.get("publish"));
+    Ok(publish_value_allows_release(inherited))
+}
+
+/// Cargo publishes by default, so only `false` and an empty registry list forbid a release.
+fn publish_value_allows_release(publish: Option<&toml::Value>) -> bool {
     match publish {
-        toml::Value::Boolean(flag) => Ok(*flag),
-        toml::Value::Array(registries) => Ok(!registries.is_empty()),
-        toml::Value::String(_)
-        | toml::Value::Integer(_)
-        | toml::Value::Float(_)
-        | toml::Value::Datetime(_)
-        | toml::Value::Table(_) => Ok(true),
+        Some(toml::Value::Boolean(flag)) => *flag,
+        Some(toml::Value::Array(registries)) => !registries.is_empty(),
+        None
+        | Some(
+            toml::Value::String(_)
+            | toml::Value::Integer(_)
+            | toml::Value::Float(_)
+            | toml::Value::Datetime(_)
+            | toml::Value::Table(_),
+        ) => true,
     }
 }
 

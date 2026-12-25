@@ -304,3 +304,45 @@ fn doctests_of_members_beside_a_root_package_run_in_the_test_stage() {
     write_file(tmp.path(), "crates/member/src/lib.rs", &member_lib(2));
     assert_eq!(test_stage_status(tmp.path()), "failed");
 }
+
+#[test]
+fn semver_checks_follow_the_publish_setting_inherited_from_the_workspace() {
+    for (publish, expected_run) in [("false", false), ("true", true)] {
+        let tmp = TempDir::new().expect("tempdir");
+        write_file(
+            tmp.path(),
+            "Cargo.toml",
+            &format!(
+                "[workspace]\nmembers = [\"crates/lib\"]\nresolver = \"3\"\n\n[workspace.package]\npublish = {publish}\n"
+            ),
+        );
+        write_file(
+            tmp.path(),
+            "crates/lib/Cargo.toml",
+            "[package]\nname = \"inherits\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish.workspace = true\n\n[package.metadata.rust-style-guide]\nprofiles = [\"library\"]\n",
+        );
+        write_file(tmp.path(), "crates/lib/src/lib.rs", "//! Library.\n");
+        assert!(run_rsg(tmp.path(), &["init"]).status.success());
+        let locked = Command::new("cargo")
+            .args(["generate-lockfile"])
+            .current_dir(tmp.path())
+            .status()
+            .expect("generate Cargo.lock");
+        assert!(locked.success());
+
+        let stubs = TempDir::new().expect("stub bin dir");
+        let log_file = tmp.path().join("semver.log");
+        write_stub(
+            stubs.path(),
+            "cargo-semver-checks",
+            &format!("#!/bin/sh\necho run >> \"{}\"\n", log_file.display()),
+        );
+        let output = run_rsg_with_path(tmp.path(), &["check", "--ci"], stubs.path());
+        assert!(
+            output.status.success(),
+            "publish = {publish}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert_eq!(log_file.exists(), expected_run, "publish = {publish}");
+    }
+}
