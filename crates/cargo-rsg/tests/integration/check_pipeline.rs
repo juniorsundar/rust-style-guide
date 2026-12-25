@@ -94,12 +94,15 @@ fn pipeline_default_and_quick_mode() {
         assert_eq!(stage_status(&clean_json, stage), "passed");
     }
 
-    // 2. --quick runs stages 1 to 3 only and prints unmistakable non-final banner.
+    // 2. --quick skips docs and tests and warns that the run is not final.
     let quick_human = run_rsg(dir.path(), &["check", "--quick"]);
     assert!(quick_human.status.success());
     let quick_stdout = String::from_utf8_lossy(&quick_human.stdout);
-    assert!(quick_stdout.contains("WARNING: --quick mode skipped docs, tests"));
-    assert!(quick_stdout.contains("Run full `cargo rsg check` before finishing."));
+    assert!(quick_stdout.lines().any(|line| {
+        line.starts_with("WARNING:")
+            && line.contains("--quick")
+            && line.contains("`cargo rsg check`")
+    }));
 
     let quick_json_out = run_rsg(dir.path(), &["check", "--quick", "--format", "json"]);
     assert!(quick_json_out.status.success());

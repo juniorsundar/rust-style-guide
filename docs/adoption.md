@@ -82,7 +82,7 @@ A suppression and `exempt-crates` audit summary always runs last. It is reported
 | `--format json` | Emits machine-readable JSON output. |
 | `--diff-base <ref>` | Adds an informational list of workspace crates touched relative to `<ref>`. |
 
-`check` also prints a large-file hint for each production file with more than 500 lines, not counting `#[cfg(test)]` items. Test files and exempt crates get none, and a hint never fails the check.
+`check` also prints large-file hints, for production code only. A hint never fails the check. See [informational signals](guardrails.md#7-informational-signals-and-explicit-exclusions) for the threshold.
 
 #### Optional tools under `--ci`
 

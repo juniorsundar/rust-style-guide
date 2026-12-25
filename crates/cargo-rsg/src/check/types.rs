@@ -27,7 +27,7 @@ pub struct CheckOptions {
     pub diff_base: Option<String>,
     /// Stop at the first failing verification stage.
     pub fail_fast: bool,
-    /// Run stages 1 to 3 only with a non-final warning banner.
+    /// Skip docs, tests, `clippy-checks`, and feature-matrix passes, and warn that the run is not final.
     pub quick: bool,
     /// Enable `--locked` builds and optional CI ecosystem tools.
     pub ci: bool,
@@ -182,7 +182,7 @@ pub struct CheckReport {
     pub workspace_root: PathBuf,
     /// True when zero error diagnostics were produced.
     pub passed: bool,
-    /// True when `--quick` mode ran stages 1 to 3 only.
+    /// True when the run used `--quick`.
     pub quick: bool,
     /// True when `--ci` mode enabled locked builds and optional tools.
     pub ci: bool,
