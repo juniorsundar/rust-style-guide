@@ -580,7 +580,7 @@ fn seed_async_required_failing_crates(root: &Path) {
         let publish_line = if publish_false {
             "publish = false\n"
         } else {
-            ""
+            "publish = true\n"
         };
         write_file(
             root,

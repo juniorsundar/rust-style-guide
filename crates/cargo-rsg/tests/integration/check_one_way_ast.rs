@@ -343,6 +343,8 @@ allow-dyn-trait = [
     { path = ".", reason = "too broad" },
     { path = "../escape.rs", reason = "escapes root" },
     { path = "src/lib.rs", reason = "   " },
+    { path = "", reason = "names nothing" },
+    { path = "/tmp/elsewhere.rs", reason = "absolute" },
 ]
 "#,
     );
@@ -355,8 +357,8 @@ allow-dyn-trait = [
     let invalid = diags_for_rule(&json, "config.allow-dyn-trait-invalid");
     assert_eq!(
         invalid.len(),
-        3,
-        "expected 3 config.allow-dyn-trait-invalid diagnostics:\n{json}"
+        5,
+        "expected 5 config.allow-dyn-trait-invalid diagnostics:\n{json}"
     );
 }
 
@@ -487,6 +489,13 @@ mod tests {
         "tests/integration/main.rs",
         "fn helper(_x: u32, _flag: bool) {}\n#[test]\nfn it_works() { helper(1, true); }\n",
     );
+    for target in ["benches/run.rs", "examples/demo.rs"] {
+        write_file(
+            tmp.path(),
+            target,
+            "fn helper(_x: u32, _flag: bool) {}\nfn main() { helper(1, true); }\n",
+        );
+    }
 
     let (passed, json) = check_json(tmp.path(), &["--quick", "--fail-fast"]);
     assert!(!passed, "expected ast.no-bool-param failures");
