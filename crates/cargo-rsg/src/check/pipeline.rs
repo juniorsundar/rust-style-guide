@@ -268,50 +268,46 @@ pub(crate) fn run_doc_stage(
     }
 }
 
-/// Run Stage 5 (`cargo test --workspace` and `cargo test --doc`).
+/// Run Stage 5 (`cargo test --workspace`, which also runs the documentation tests of every library).
 pub(crate) fn run_test_stage(
     ws: &WorkspaceInfo,
     options: &CheckOptions,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> StageResult {
-    let mut ws_args = vec!["test", "--workspace"];
-    let mut doc_args = vec!["test", "--doc"];
+    let mut args = vec!["test", "--workspace"];
     if options.ci {
-        ws_args.push("--locked");
-        doc_args.push("--locked");
+        args.push("--locked");
     }
 
-    let mut failed = false;
-    if let ToolOutcome::Failed(output) = run_tool(&ws.workspace_root, "cargo", &ws_args, &[]) {
-        failed = true;
-        diagnostics.push(stage_diagnostic(
+    let failure = match run_tool(&ws.workspace_root, "cargo", &args, &[]) {
+        ToolOutcome::Passed => None,
+        ToolOutcome::Failed(output) => Some(stage_diagnostic(
             "pipeline.test",
             format!("cargo test --workspace failed: {output}"),
-            "Fix failing unit and integration tests.",
-        ));
-    }
-    if let ToolOutcome::Failed(output) = run_tool(&ws.workspace_root, "cargo", &doc_args, &[]) {
-        failed = true;
-        diagnostics.push(stage_diagnostic(
+            "Fix failing unit, integration, and documentation tests.",
+        )),
+        ToolOutcome::Missing => Some(stage_diagnostic(
             "pipeline.test",
-            format!("cargo test --doc failed: {output}"),
-            "Fix failing documentation tests.",
-        ));
-    }
+            "cargo binary was unavailable on PATH".to_owned(),
+            "Ensure Cargo is installed on PATH.",
+        )),
+    };
+
+    let (status, detail) = if failure.is_some() {
+        (
+            StageStatus::Failed,
+            Some("workspace or doc tests failed".to_owned()),
+        )
+    } else {
+        (StageStatus::Passed, None)
+    };
+    diagnostics.extend(failure);
 
     StageResult {
         stage: 5,
         name: "test".to_owned(),
-        status: if failed {
-            StageStatus::Failed
-        } else {
-            StageStatus::Passed
-        },
-        detail: if failed {
-            Some("workspace or doc tests failed".to_owned())
-        } else {
-            None
-        },
+        status,
+        detail,
     }
 }
 

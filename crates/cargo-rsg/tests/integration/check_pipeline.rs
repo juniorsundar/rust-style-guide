@@ -244,3 +244,63 @@ fn ci_mode_locked_and_optional_tools_via_path_stubs() {
         .collect();
     assert!(rules.contains(&"pipeline.cargo-deny"));
 }
+
+fn test_stage_status(dir: &Path) -> String {
+    let output = run_rsg(dir, &["check", "--format", "json"]);
+    let json: Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
+    json["stages"]
+        .as_array()
+        .expect("stages")
+        .iter()
+        .find(|stage| stage["name"] == "test")
+        .and_then(|stage| stage["status"].as_str())
+        .expect("test stage status")
+        .to_owned()
+}
+
+#[test]
+fn binary_only_crate_passes_the_test_stage_and_still_runs_its_tests() {
+    let tmp = TempDir::new().expect("tempdir");
+    write_file(
+        tmp.path(),
+        "Cargo.toml",
+        "[package]\nname = \"bin-only\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+    );
+    write_file(tmp.path(), "src/main.rs", "//! Demo.\n\nfn main() {}\n");
+    assert!(run_rsg(tmp.path(), &["init"]).status.success());
+    assert!(run_rsg(tmp.path(), &["check"]).status.success());
+
+    write_file(
+        tmp.path(),
+        "src/main.rs",
+        "//! Demo.\n\nfn main() {}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn fails() {\n        assert_eq!(1, 2);\n    }\n}\n",
+    );
+    assert_eq!(test_stage_status(tmp.path()), "failed");
+}
+
+#[test]
+fn doctests_of_members_beside_a_root_package_run_in_the_test_stage() {
+    let tmp = TempDir::new().expect("tempdir");
+    write_file(
+        tmp.path(),
+        "Cargo.toml",
+        "[workspace]\nmembers = [\".\", \"crates/member\"]\nresolver = \"3\"\n\n[package]\nname = \"root-pkg\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+    );
+    write_file(tmp.path(), "src/lib.rs", "//! Root package.\n");
+    write_file(
+        tmp.path(),
+        "crates/member/Cargo.toml",
+        "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+    );
+    let member_lib = |value: u32| {
+        format!(
+            "//! Member.\n\n/// Return one.\n///\n/// ```\n/// assert_eq!(member::one(), {value});\n/// ```\npub fn one() -> u32 {{\n    1\n}}\n"
+        )
+    };
+    write_file(tmp.path(), "crates/member/src/lib.rs", &member_lib(1));
+    assert!(run_rsg(tmp.path(), &["init"]).status.success());
+    assert_eq!(test_stage_status(tmp.path()), "passed");
+
+    write_file(tmp.path(), "crates/member/src/lib.rs", &member_lib(2));
+    assert_eq!(test_stage_status(tmp.path()), "failed");
+}
