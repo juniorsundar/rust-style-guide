@@ -295,7 +295,13 @@ fn no_dyn_trait_enforces_scope_builtin_exceptions_bypasses_and_audited_metadata(
         "expected bin-only dyn violation, got:\n{json}"
     );
 
-    for diag in json["diagnostics"].as_array().expect("diagnostics array") {
+    // `allowed.rs` gates code on `test` on purpose, which `ast.no-test-branch` reports.
+    for diag in json["diagnostics"]
+        .as_array()
+        .expect("diagnostics array")
+        .iter()
+        .filter(|diag| diag["rule"] != "ast.no-test-branch")
+    {
         let path = diag["path"].as_str().unwrap_or("");
         assert!(
             path == "crates/internal-lib/src/bad.rs" || path == "crates/bin-only/src/main.rs",

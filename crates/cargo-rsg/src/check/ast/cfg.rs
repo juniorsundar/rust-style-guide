@@ -3,7 +3,7 @@
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::ext::IdentExt as _;
 use syn::meta::ParseNestedMeta;
-use syn::{Attribute, Ident, ImplItem, Item, Lit, Meta, Path, TraitItem};
+use syn::{Attribute, ForeignItem, Ident, ImplItem, Item, Lit, Meta, Path, TraitItem};
 
 /// Maximum nesting depth for `cfg` / `cfg_attr` recursion on untrusted source files.
 const MAX_CFG_DEPTH: usize = 64;
@@ -60,6 +60,60 @@ pub(super) enum CfgPredicate {
     All(Vec<Self>),
     Any(Vec<Self>),
     Other,
+}
+
+impl CfgPredicate {
+    /// True when `test` appears anywhere in the predicate.
+    pub(super) fn mentions_test(&self) -> bool {
+        self.has_test(Nots::Even) || self.has_test(Nots::Odd)
+    }
+
+    /// True when `test` appears under an odd number of `not`s, so that turning tests on can
+    /// turn the predicate off.
+    pub(super) fn negates_test(&self) -> bool {
+        self.has_test(Nots::Odd)
+    }
+
+    /// True when the predicate cannot hold without `test`.
+    pub(super) fn requires_test(&self) -> bool {
+        cfg_value_without_test(self) == Some(false)
+    }
+
+    /// True when `test` appears under a number of `not`s of the wanted parity.
+    fn has_test(&self, wanted: Nots) -> bool {
+        match self {
+            Self::Test => wanted == Nots::Even,
+            Self::Not(inner) => inner.has_test(wanted.flip()),
+            Self::All(items) | Self::Any(items) => items.iter().any(|item| item.has_test(wanted)),
+            Self::Feature(_) | Self::Other => false,
+        }
+    }
+}
+
+/// Whether a count of enclosing `not`s is even or odd.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Nots {
+    Even,
+    Odd,
+}
+
+impl Nots {
+    fn flip(self) -> Self {
+        match self {
+            Self::Even => Self::Odd,
+            Self::Odd => Self::Even,
+        }
+    }
+}
+
+/// Parse the argument of `cfg(...)` or `cfg!(...)`, which may end in a comma.
+pub(super) fn parse_predicate(arguments: &TokenStream) -> CfgPredicate {
+    split_at_commas(arguments.clone())
+        .into_iter()
+        .next()
+        .map_or(CfgPredicate::Other, |predicate| {
+            parse_cfg_predicate(predicate, 0)
+        })
 }
 
 /// Walk nested `cfg_attr(<predicate>, ...)` token lists, invoking `visitor` for each inner attribute.
@@ -430,6 +484,16 @@ pub(super) fn item_attrs(item: &Item) -> Option<&[Attribute]> {
         Item::Union(node) => Some(&node.attrs),
         Item::Use(node) => Some(&node.attrs),
         Item::Verbatim(_) | _ => None,
+    }
+}
+
+pub(super) fn foreign_item_attrs(item: &ForeignItem) -> Option<&[Attribute]> {
+    match item {
+        ForeignItem::Fn(node) => Some(node.attrs.as_slice()),
+        ForeignItem::Static(node) => Some(node.attrs.as_slice()),
+        ForeignItem::Type(node) => Some(node.attrs.as_slice()),
+        ForeignItem::Macro(node) => Some(node.attrs.as_slice()),
+        ForeignItem::Verbatim(_) | _ => None,
     }
 }
 

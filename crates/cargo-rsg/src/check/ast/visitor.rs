@@ -3,23 +3,27 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
+use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
-    Arm, Attribute, Block, ExprAsync, Field, File, ImplItem, ImplItemFn, ImplItemType, Item,
-    ItemFn, ItemImpl, ItemMod, ItemTrait, ItemType, Local, Signature, TraitItem, TraitItemFn,
-    TraitItemType, TypeTraitObject, Variant,
+    Arm, Attribute, Block, ExprAssign, ExprAsync, ExprCall, Field, File, ForeignItem, ImplItem,
+    ImplItemFn, ImplItemType, Item, ItemFn, ItemImpl, ItemMod, ItemTrait, ItemType, Local, Macro,
+    Signature, Stmt, TraitItem, TraitItemFn, TraitItemType, TypeTraitObject, Variant,
 };
 
 use crate::check::ast::aliases::AliasStack;
 use crate::check::ast::cfg::{
     TestGating, attrs_have_cfg_test, attrs_have_feature_gate, attrs_have_test_attr,
-    impl_item_attrs, item_attrs, trait_item_attrs,
+    foreign_item_attrs, impl_item_attrs, item_attrs, trait_item_attrs,
 };
+use crate::check::ast::comments::SourceComments;
+use crate::check::ast::discards::{self, Extent};
 use crate::check::ast::dyn_trait::{TypeAliasContext, check_dyn_trait_object};
 use crate::check::ast::signatures::{check_function_signature, collect_into_path_params};
 use crate::check::ast::suppressions::{
     BANNED_LINT_GROUPS, extract_suppressions, find_unapproved_ignore_line,
 };
+use crate::check::ast::test_branch::{self, Site, TestArms};
 use crate::check::source::SourceFileEntry;
 use crate::check::types::{Diagnostic, Severity, SuppressionAudit, SuppressionEntry};
 
@@ -32,6 +36,13 @@ pub(super) enum ProdRuleScope {
 
 impl ProdRuleScope {
     fn checks_signatures(self) -> bool {
+        match self {
+            Self::Disabled => false,
+            Self::SignaturesOnly | Self::Full => true,
+        }
+    }
+
+    fn checks_statements(self) -> bool {
         match self {
             Self::Disabled => false,
             Self::SignaturesOnly | Self::Full => true,
@@ -64,6 +75,13 @@ pub(super) struct AstVisitor<'a, 'ast> {
     enclosing_into_path_params: HashSet<String>,
     aliases: AliasStack<'ast>,
     mod_path: Vec<String>,
+    comments: SourceComments,
+    enclosing: Vec<Extent>,
+    /// Attributes already checked for test branches where their owner was known.
+    checked_attrs: HashSet<*const Attribute>,
+    /// The site of the next item to be visited: `BlockItem` for one declared inside a block.
+    next_item_site: Site,
+    test_arms: &'a mut TestArms,
     diagnostics: &'a mut Vec<Diagnostic>,
     audit: &'a mut SuppressionAudit,
     first_async_sites: &'a mut BTreeMap<String, (PathBuf, usize)>,
@@ -77,6 +95,7 @@ impl<'a> AstVisitor<'a, '_> {
         diagnostics: &'a mut Vec<Diagnostic>,
         audit: &'a mut SuppressionAudit,
         first_async_sites: &'a mut BTreeMap<String, (PathBuf, usize)>,
+        test_arms: &'a mut TestArms,
     ) -> Self {
         Self {
             entry,
@@ -89,10 +108,44 @@ impl<'a> AstVisitor<'a, '_> {
             enclosing_into_path_params: HashSet::new(),
             aliases: AliasStack::default(),
             mod_path: Vec::new(),
+            comments: SourceComments::default(),
+            enclosing: Vec::new(),
+            checked_attrs: HashSet::new(),
+            next_item_site: Site::Item,
+            test_arms,
             diagnostics,
             audit,
             first_async_sites,
         }
+    }
+
+    /// Give the discard rules the comments of the file about to be visited.
+    pub(super) fn read_comments(&mut self, source: &str) {
+        if self.prod_scope.checks_statements() {
+            self.comments = SourceComments::new(source);
+        }
+    }
+
+    /// The innermost statement or `match` arm, or `node` itself outside any.
+    fn enclosing_extent(&self, node: &impl Spanned) -> Extent {
+        self.enclosing
+            .last()
+            .copied()
+            .unwrap_or_else(|| Extent::of(node))
+    }
+
+    /// Check attributes for test branches. Call before entering the test scope they open.
+    fn check_test_gates(&mut self, attrs: &[Attribute], site: Site) {
+        let enforced = self.enforces_statement_rules();
+        for attr in attrs {
+            if self.checked_attrs.insert(std::ptr::from_ref(attr)) && enforced {
+                test_branch::check_attribute(self.entry, attr, site, self.diagnostics);
+            }
+        }
+    }
+
+    fn enforces_statement_rules(&self) -> bool {
+        self.prod_scope.checks_statements() && !self.in_test_scope
     }
 
     fn record_production_async(&mut self, line: usize) {
@@ -253,6 +306,7 @@ impl<'a> AstVisitor<'a, '_> {
 
 impl<'ast> Visit<'ast> for AstVisitor<'_, 'ast> {
     fn visit_file(&mut self, file: &'ast File) {
+        self.check_test_gates(&file.attrs, Site::Item);
         self.aliases.push_items(&file.items);
         visit::visit_file(self, file);
         self.aliases.pop();
@@ -265,6 +319,8 @@ impl<'ast> Visit<'ast> for AstVisitor<'_, 'ast> {
     }
 
     fn visit_attribute(&mut self, attr: &'ast Attribute) {
+        // Anything not checked with its owner sits on an expression, field, or parameter.
+        self.check_test_gates(std::slice::from_ref(attr), Site::Code);
         self.record_attribute(attr);
         visit::visit_attribute(self, attr);
     }
@@ -374,6 +430,9 @@ impl<'ast> Visit<'ast> for AstVisitor<'_, 'ast> {
     }
 
     fn visit_impl_item(&mut self, item: &'ast ImplItem) {
+        if let Some(attrs) = impl_item_attrs(item) {
+            self.check_test_gates(attrs, Site::Item);
+        }
         let prev_test = self.in_test_scope;
         if impl_item_attrs(item).is_some_and(attrs_have_cfg_test) {
             self.in_test_scope = true;
@@ -389,6 +448,9 @@ impl<'ast> Visit<'ast> for AstVisitor<'_, 'ast> {
     }
 
     fn visit_trait_item(&mut self, item: &'ast TraitItem) {
+        if let Some(attrs) = trait_item_attrs(item) {
+            self.check_test_gates(attrs, Site::Item);
+        }
         let prev_test = self.in_test_scope;
         if trait_item_attrs(item).is_some_and(attrs_have_cfg_test) {
             self.in_test_scope = true;
@@ -404,19 +466,74 @@ impl<'ast> Visit<'ast> for AstVisitor<'_, 'ast> {
     }
 
     fn visit_variant(&mut self, variant: &'ast Variant) {
+        self.check_test_gates(&variant.attrs, Site::Item);
+        if self.prod_scope.checks_statements() {
+            self.test_arms.record_variant(self.entry, variant);
+        }
         self.visit_with_cfg_test(&variant.attrs, |this| visit::visit_variant(this, variant));
     }
 
     fn visit_field(&mut self, field: &'ast Field) {
+        self.check_test_gates(&field.attrs, Site::Code);
         self.visit_with_cfg_test(&field.attrs, |this| visit::visit_field(this, field));
     }
 
     fn visit_local(&mut self, local: &'ast Local) {
-        self.visit_with_cfg_test(&local.attrs, |this| visit::visit_local(this, local));
+        self.check_test_gates(&local.attrs, Site::Code);
+        self.visit_with_cfg_test(&local.attrs, |this| {
+            if this.enforces_statement_rules() {
+                discards::check_local(this.entry, local, &mut this.comments, this.diagnostics);
+            }
+            visit::visit_local(this, local);
+        });
+    }
+
+    fn visit_expr_assign(&mut self, assign: &'ast ExprAssign) {
+        if self.enforces_statement_rules() {
+            let enclosing = self.enclosing_extent(assign);
+            discards::check_assign(
+                self.entry,
+                assign,
+                enclosing,
+                &mut self.comments,
+                self.diagnostics,
+            );
+        }
+        visit::visit_expr_assign(self, assign);
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast ExprCall) {
+        if self.enforces_statement_rules() {
+            let enclosing = self.enclosing_extent(call);
+            discards::check_call(
+                self.entry,
+                call,
+                &self.aliases,
+                enclosing,
+                &mut self.comments,
+                self.diagnostics,
+            );
+        }
+        visit::visit_expr_call(self, call);
     }
 
     fn visit_arm(&mut self, arm: &'ast Arm) {
+        self.enclosing.push(Extent::of(arm));
+        self.check_test_gates(&arm.attrs, Site::Arm);
+        if self.enforces_statement_rules() {
+            self.test_arms.record_arm(self.entry, arm);
+        }
         self.visit_with_cfg_test(&arm.attrs, |this| visit::visit_arm(this, arm));
+        self.enclosing.pop();
+    }
+
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        self.enclosing.push(Extent::of(stmt));
+        if matches!(stmt, Stmt::Item(_)) {
+            self.next_item_site = Site::BlockItem;
+        }
+        visit::visit_stmt(self, stmt);
+        self.enclosing.pop();
     }
 
     fn visit_type_trait_object(&mut self, trait_obj: &'ast TypeTraitObject) {
@@ -432,7 +549,22 @@ impl<'ast> Visit<'ast> for AstVisitor<'_, 'ast> {
         visit::visit_type_trait_object(self, trait_obj);
     }
 
+    fn visit_macro(&mut self, node: &'ast Macro) {
+        if self.enforces_statement_rules() {
+            test_branch::check_macro(self.entry, node, self.diagnostics);
+        }
+        visit::visit_macro(self, node);
+    }
+
+    fn visit_foreign_item(&mut self, item: &'ast ForeignItem) {
+        if let Some(attrs) = foreign_item_attrs(item) {
+            self.check_test_gates(attrs, Site::Item);
+        }
+        visit::visit_foreign_item(self, item);
+    }
+
     fn visit_expr_async(&mut self, expr_async: &'ast ExprAsync) {
+        self.check_test_gates(&expr_async.attrs, Site::Code);
         self.visit_with_cfg_test(&expr_async.attrs, |this| {
             this.record_production_async(expr_async.async_token.span.start().line);
             visit::visit_expr_async(this, expr_async);
@@ -440,6 +572,10 @@ impl<'ast> Visit<'ast> for AstVisitor<'_, 'ast> {
     }
 
     fn visit_item(&mut self, item: &'ast Item) {
+        let site = std::mem::replace(&mut self.next_item_site, Site::Item);
+        if let Some(attrs) = item_attrs(item) {
+            self.check_test_gates(attrs, site);
+        }
         let prev_test = self.in_test_scope;
         let prev_feature = self.in_feature_gate;
         if let Some(attrs) = item_attrs(item) {

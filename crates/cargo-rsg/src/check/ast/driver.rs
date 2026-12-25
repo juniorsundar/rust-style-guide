@@ -13,6 +13,7 @@ use crate::check::ast::structure::{
     is_out_dir_include_file,
 };
 use crate::check::ast::suppressions::check_crate_root_suppressions;
+use crate::check::ast::test_branch::TestArms;
 use crate::check::ast::visitor::{AstVisitor, ProdRuleScope};
 use crate::check::source::SourceFileEntry;
 use crate::check::types::{CheckError, Diagnostic, LargeFileHint, Severity, SuppressionAudit};
@@ -44,6 +45,7 @@ pub(crate) fn check_ast_and_audit(
     let mut audit = SuppressionAudit::default();
     let mut large_files = Vec::new();
     let mut first_async_sites: BTreeMap<String, (PathBuf, usize)> = BTreeMap::new();
+    let mut test_arms = TestArms::default();
 
     for entry in files {
         check_source_file(
@@ -53,9 +55,11 @@ pub(crate) fn check_ast_and_audit(
             &mut audit,
             &mut large_files,
             &mut first_async_sites,
+            &mut test_arms,
         )?;
     }
 
+    test_arms.report(diagnostics);
     emit_async_profile_diagnostics(ws, test_support_crates, first_async_sites, diagnostics);
     audit.production.sort();
     audit.test.sort();
@@ -76,6 +80,7 @@ fn check_source_file(
     audit: &mut SuppressionAudit,
     large_files: &mut Vec<LargeFileHint>,
     first_async_sites: &mut BTreeMap<String, (PathBuf, usize)>,
+    test_arms: &mut TestArms,
 ) -> Result<(), CheckError> {
     let content = fs::read_to_string(&entry.abs_path).map_err(|source| CheckError::Io {
         path: entry.abs_path.clone(),
@@ -110,6 +115,7 @@ fn check_source_file(
             diagnostics,
             audit,
             first_async_sites,
+            test_arms,
         );
         visitor.visit_file(&syntax);
         return Ok(());
@@ -151,7 +157,9 @@ fn check_source_file(
         diagnostics,
         audit,
         first_async_sites,
+        test_arms,
     );
+    visitor.read_comments(&content);
     visitor.visit_file(&syntax);
     Ok(())
 }
@@ -204,6 +212,7 @@ pub(crate) fn audit_exempt_suppressions(
     let mut scratch = SuppressionAudit::default();
     let mut discarded_diagnostics = Vec::new();
     let mut discarded_async_sites = BTreeMap::new();
+    let mut discarded_arms = TestArms::default();
 
     for entry in files {
         let content = fs::read_to_string(&entry.abs_path).map_err(|source| CheckError::Io {
@@ -226,6 +235,7 @@ pub(crate) fn audit_exempt_suppressions(
             &mut discarded_diagnostics,
             &mut scratch,
             &mut discarded_async_sites,
+            &mut discarded_arms,
         );
         visitor.visit_file(&syntax);
     }

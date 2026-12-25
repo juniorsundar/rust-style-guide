@@ -2,11 +2,14 @@
 
 mod aliases;
 mod cfg;
+mod comments;
+mod discards;
 mod driver;
 mod dyn_trait;
 mod signatures;
 mod structure;
 mod suppressions;
+mod test_branch;
 mod visitor;
 
 pub(crate) use cfg::{TestGating, attrs_have_cfg_test, path_is_ident, visit_cfg_attr_items};
