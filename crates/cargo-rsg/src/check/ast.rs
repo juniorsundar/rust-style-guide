@@ -644,7 +644,7 @@ fn parse_cfg_attr_suppressions(
         .parse_nested_meta(|meta| {
             if is_first {
                 is_first = false;
-                if meta_contains_ident(&meta, "test") {
+                if meta_contains_ident(&meta, "test")? {
                     test_gated = true;
                 }
                 return Ok(());
@@ -691,36 +691,30 @@ fn parse_cfg_attr_suppressions(
     let _ = parsed_ok;
 }
 
-fn meta_contains_ident(meta: &ParseNestedMeta<'_>, target: &str) -> bool {
+fn meta_contains_ident(meta: &ParseNestedMeta<'_>, target: &str) -> syn::Result<bool> {
     if meta.path.is_ident(target) {
-        return true;
+        return Ok(true);
     }
     if meta.path.is_ident("not") {
         if meta.input.peek(syn::token::Paren) {
-            let _ = meta.input.parse::<proc_macro2::Group>();
+            meta.input.parse::<proc_macro2::Group>()?;
         }
-        return false;
+        return Ok(false);
     }
     if meta.input.peek(syn::Token![=]) {
-        let _ = meta
-            .value()
-            .and_then(syn::parse::ParseBuffer::parse::<syn::Expr>);
-        return false;
+        meta.value()?.parse::<syn::Expr>()?;
+        return Ok(false);
     }
     let mut found = false;
-    if meta.input.peek(syn::token::Paren)
-        && meta
-            .parse_nested_meta(|nested| {
-                if meta_contains_ident(&nested, target) {
-                    found = true;
-                }
-                Ok(())
-            })
-            .is_ok()
-    {
-        return found;
+    if meta.input.peek(syn::token::Paren) {
+        meta.parse_nested_meta(|nested| {
+            if meta_contains_ident(&nested, target)? {
+                found = true;
+            }
+            Ok(())
+        })?;
     }
-    found
+    Ok(found)
 }
 
 pub(crate) fn attrs_have_cfg_test(attrs: &[Attribute]) -> bool {
@@ -731,7 +725,7 @@ pub(crate) fn attrs_have_cfg_test(attrs: &[Attribute]) -> bool {
         let mut found = false;
         if attr
             .parse_nested_meta(|meta| {
-                if meta_contains_ident(&meta, "test") {
+                if meta_contains_ident(&meta, "test")? {
                     found = true;
                 }
                 Ok(())
