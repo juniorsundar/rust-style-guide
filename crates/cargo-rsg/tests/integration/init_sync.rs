@@ -411,3 +411,71 @@ edition = "2024"
     let extra = read_file(dir.path(), "crates/extra/Cargo.toml");
     assert!(extra.contains("workspace = true"));
 }
+
+#[test]
+fn workspace_transition_moves_every_repository_setting_to_workspace_metadata() {
+    let dir = TempDir::new().expect("create tempdir");
+    write_file(
+        dir.path(),
+        "Cargo.toml",
+        "[package]\nname = \"root-pkg\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+    );
+    write_file(dir.path(), "src/lib.rs", "//! Root.\n");
+    assert!(run_rsg(dir.path(), &["init"]).status.success());
+
+    let settings = r#"[package.metadata.rust-style-guide]
+exempt-crates = [{ name = "root-pkg", reason = "migration" }]
+generated-paths = ["src/generated.rs"]
+allow-default-features = ["clap"]
+allow-ignored-tests = ["slow"]
+allow-dyn-trait = [{ path = "src/lib.rs", reason = "plugin boundary" }]
+clippy-checks = [{ package = "root-pkg" }]
+clippy = { disallowed-names = ["scratch"] }
+"#;
+    let single = read_file(dir.path(), "Cargo.toml")
+        .replace("[package.metadata.rust-style-guide]\n", settings);
+    write_file(
+        dir.path(),
+        "Cargo.toml",
+        &format!("[workspace]\nresolver = \"3\"\nmembers = [\".\", \"crates/extra\"]\n\n{single}"),
+    );
+    write_file(
+        dir.path(),
+        "crates/extra/Cargo.toml",
+        "[package]\nname = \"extra\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+    );
+    write_file(dir.path(), "crates/extra/src/lib.rs", "//! Extra.\n");
+    let synced = run_rsg(dir.path(), &["sync"]);
+    assert!(
+        synced.status.success(),
+        "{}",
+        String::from_utf8_lossy(&synced.stderr)
+    );
+
+    let manifest: toml::Value =
+        toml::from_str(&read_file(dir.path(), "Cargo.toml")).expect("valid manifest");
+    let moved = manifest["workspace"]["metadata"]["rust-style-guide"]
+        .as_table()
+        .expect("workspace metadata");
+    for key in [
+        "version",
+        "exempt-crates",
+        "generated-paths",
+        "allow-default-features",
+        "allow-ignored-tests",
+        "allow-dyn-trait",
+        "clippy",
+        "clippy-checks",
+    ] {
+        assert!(moved.contains_key(key), "`{key}` was not moved: {moved:?}");
+    }
+    let left_behind = manifest["package"]
+        .get("metadata")
+        .and_then(|metadata| metadata.get("rust-style-guide"))
+        .and_then(toml::Value::as_table)
+        .is_some_and(|table| !table.is_empty());
+    assert!(
+        !left_behind,
+        "settings left in package metadata: {manifest}"
+    );
+}
