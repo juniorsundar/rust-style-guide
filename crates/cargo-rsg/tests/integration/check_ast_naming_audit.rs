@@ -732,3 +732,136 @@ fn crate_root_suppression_allows_reasoned_disallowed_methods_expect_on_test_benc
         ),
     );
 }
+
+#[test]
+fn out_of_line_cfg_test_modules_and_nested_children_are_treated_as_test_code() {
+    let tmp = TempDir::new().expect("tempdir");
+    init_clean_single_crate(tmp.path(), "out_of_line_test_demo");
+
+    write_file(
+        tmp.path(),
+        "src/lib.rs",
+        r#"mod prod;
+
+#[cfg(test)]
+mod checks;
+
+#[cfg(test)]
+#[path = "alt_harness.rs"]
+mod harness;
+
+pub use prod::answer;
+"#,
+    );
+    write_file(
+        tmp.path(),
+        "src/prod.rs",
+        "pub fn answer() -> u32 {\n    42\n}\n",
+    );
+
+    // Out-of-line #[cfg(test)] module (>500 lines, async fn, suppression, nested child).
+    let mut checks_src = String::from(
+        "mod nested;\n\n#[expect(dead_code, reason = \"out-of-line test helper\")]\nasync fn check_helper() -> u32 {\n    nested::deep_helper().await\n}\n",
+    );
+    for idx in 0..510 {
+        writeln!(checks_src, "// test filler {idx}").expect("write filler");
+    }
+    write_file(tmp.path(), "src/checks.rs", &checks_src);
+    write_file(
+        tmp.path(),
+        "src/checks/nested.rs",
+        "#[expect(dead_code, reason = \"nested out-of-line test helper\")]\npub(super) async fn deep_helper() -> u32 {\n    async { 1 }.await\n}\n",
+    );
+    write_file(
+        tmp.path(),
+        "src/alt_harness.rs",
+        "#[expect(dead_code, reason = \"path-attr test helper\")]\nasync fn harness_helper() -> u32 {\n    async { 2 }.await\n}\n",
+    );
+
+    let (passed, json) = check_json(tmp.path(), &["--quick"]);
+    assert!(
+        passed,
+        "out-of-line cfg(test) modules with async/suppressions/>500 lines must pass: {json:#}"
+    );
+    assert_eq!(json["suppressions"]["production"], serde_json::json!([]));
+    assert_eq!(
+        json["suppressions"]["test"]
+            .as_array()
+            .expect("test suppressions")
+            .len(),
+        3,
+        "all 3 out-of-line test suppressions must be audited as test: {json:#}"
+    );
+    assert_eq!(json["large_files"], serde_json::json!([]));
+
+    // Negative: normal out-of-line production module with `async fn` must still fail.
+    write_file(
+        tmp.path(),
+        "src/prod.rs",
+        "pub async fn answer() -> u32 {\n    async { 42 }.await\n}\n",
+    );
+    let (passed, json) = check_json(tmp.path(), &["--quick", "--fail-fast"]);
+    assert!(!passed, "production out-of-line async module must fail");
+    assert!(
+        diagnostic_rules(&json).contains(&"profile.async-required".to_owned()),
+        "expected profile.async-required for src/prod.rs: {json:#}"
+    );
+}
+
+#[test]
+fn cfg_test_handles_not_and_test_in_either_order_while_keeping_not_test_production() {
+    let tmp = TempDir::new().expect("tempdir");
+    init_clean_single_crate(tmp.path(), "cfg_order_demo");
+
+    write_file(
+        tmp.path(),
+        "src/lib.rs",
+        r#"pub fn sync_ok() -> u32 {
+    1
+}
+
+#[cfg(all(not(windows), test))]
+mod not_first {
+    #[expect(dead_code, reason = "test helper")]
+    async fn helper_a() -> u32 {
+        async { super::sync_ok() }.await
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod test_first {
+    #[expect(dead_code, reason = "test helper")]
+    async fn helper_b() -> u32 {
+        async { super::sync_ok() }.await
+    }
+}
+"#,
+    );
+
+    let (passed, json) = check_json(tmp.path(), &["--quick"]);
+    assert!(
+        passed,
+        "both all(not(windows), test) and all(test, not(windows)) must be treated as test: {json:#}"
+    );
+    assert_eq!(json["suppressions"]["production"], serde_json::json!([]));
+    assert_eq!(
+        json["suppressions"]["test"]
+            .as_array()
+            .expect("test suppressions")
+            .len(),
+        2
+    );
+
+    // Negative: #[cfg(not(test))] must remain production and trigger profile.async-required.
+    write_file(
+        tmp.path(),
+        "src/lib.rs",
+        "#[cfg(not(test))]\npub async fn prod_only() -> u32 {\n    async { 1 }.await\n}\n",
+    );
+    let (passed, json) = check_json(tmp.path(), &["--quick", "--fail-fast"]);
+    assert!(!passed, "#[cfg(not(test))] async fn must fail");
+    assert!(
+        diagnostic_rules(&json).contains(&"profile.async-required".to_owned()),
+        "expected profile.async-required for #[cfg(not(test))]: {json:#}"
+    );
+}

@@ -1,9 +1,12 @@
 //! Source-tree naming, `mod.rs`, and generated-path discovery for `cargo rsg check`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use syn::{Attribute, Expr, ExprLit, Item, Lit, Meta};
+
+use crate::check::ast::attrs_have_cfg_test;
 use crate::check::types::{CheckError, Diagnostic, Severity};
 use crate::reconcile::rel_to_root;
 use crate::workspace::{MemberCrate, WorkspaceInfo};
@@ -127,10 +130,12 @@ fn collect_member_sources(
         .filter(|(path, _)| path.starts_with(&src_dir))
         .count();
     let is_single_file_crate = src_rs_count <= 1;
+    let test_only_src_modules = classify_cfg_test_src_modules(member, &discovered_paths);
 
-    for (abs_path, is_test_tree) in discovered_paths {
+    for (abs_path, is_non_src_tree) in discovered_paths {
         let rel_path = rel_to_root(&ws.workspace_root, &abs_path);
         let target_root = target_root_kind_for_file(member, &abs_path);
+        let is_test_tree = is_non_src_tree || test_only_src_modules.contains(&abs_path);
         out_files.push(SourceFileEntry {
             abs_path,
             rel_path,
@@ -142,6 +147,163 @@ fn collect_member_sources(
     }
 
     Ok(())
+}
+
+fn classify_cfg_test_src_modules(
+    member: &MemberCrate,
+    discovered_paths: &BTreeSet<(PathBuf, bool)>,
+) -> HashSet<PathBuf> {
+    let src_files: HashSet<PathBuf> = discovered_paths
+        .iter()
+        .filter(|(_, is_non_src)| !*is_non_src)
+        .map(|(path, _)| path.clone())
+        .collect();
+    if src_files.is_empty() {
+        return HashSet::new();
+    }
+
+    let mut prod_reachable = HashSet::new();
+    let mut test_reachable = HashSet::new();
+    let mut visited: HashSet<(PathBuf, bool)> = HashSet::new();
+    let mut queue: VecDeque<(PathBuf, bool)> = VecDeque::new();
+
+    for path in &src_files {
+        let root_kind = target_root_kind_for_file(member, path);
+        if matches!(
+            root_kind,
+            TargetRootKind::Lib | TargetRootKind::ProcMacro | TargetRootKind::Bin
+        ) {
+            prod_reachable.insert(path.clone());
+            visited.insert((path.clone(), false));
+            queue.push_back((path.clone(), false));
+        }
+    }
+
+    let mut edge_cache: HashMap<PathBuf, Vec<(PathBuf, bool)>> = HashMap::new();
+    while let Some((file_path, in_test_context)) = queue.pop_front() {
+        let edges = edge_cache
+            .entry(file_path.clone())
+            .or_insert_with(|| extract_src_mod_edges(member, &file_path, &src_files))
+            .clone();
+
+        for (target, edge_is_test) in edges {
+            let next_is_test = in_test_context || edge_is_test;
+            if next_is_test {
+                test_reachable.insert(target.clone());
+            } else {
+                prod_reachable.insert(target.clone());
+            }
+            if visited.insert((target.clone(), next_is_test)) {
+                queue.push_back((target, next_is_test));
+            }
+        }
+    }
+
+    test_reachable
+        .difference(&prod_reachable)
+        .cloned()
+        .collect()
+}
+
+fn extract_src_mod_edges(
+    member: &MemberCrate,
+    file_path: &Path,
+    src_files: &HashSet<PathBuf>,
+) -> Vec<(PathBuf, bool)> {
+    let Ok(content) = fs::read_to_string(file_path) else {
+        return Vec::new();
+    };
+    let Ok(syntax) = syn::parse_file(&content) else {
+        return Vec::new();
+    };
+    let Some(parent) = file_path.parent() else {
+        return Vec::new();
+    };
+
+    let is_root_or_mod_rs = target_root_kind_for_file(member, file_path).is_crate_root()
+        || file_path.file_name().and_then(|name| name.to_str()) == Some("mod.rs");
+    let base_dir = if is_root_or_mod_rs {
+        parent.to_path_buf()
+    } else if let Some(stem) = file_path.file_stem() {
+        parent.join(stem)
+    } else {
+        parent.to_path_buf()
+    };
+
+    let mut edges = Vec::new();
+    collect_mod_edges(&syntax.items, &base_dir, false, src_files, &mut edges);
+    edges
+}
+
+fn collect_mod_edges(
+    items: &[Item],
+    base_dir: &Path,
+    in_cfg_test: bool,
+    src_files: &HashSet<PathBuf>,
+    out_edges: &mut Vec<(PathBuf, bool)>,
+) {
+    for item in items {
+        let Item::Mod(item_mod) = item else {
+            continue;
+        };
+        let mod_is_test = in_cfg_test || attrs_have_cfg_test(&item_mod.attrs);
+        let path_attr = extract_path_attr(&item_mod.attrs);
+
+        if let Some((_, inner_items)) = &item_mod.content {
+            let next_dir = match path_attr {
+                Some(rel) => base_dir.join(rel),
+                None => base_dir.join(item_mod.ident.to_string()),
+            };
+            collect_mod_edges(inner_items, &next_dir, mod_is_test, src_files, out_edges);
+        } else if let Some(resolved) = resolve_out_of_line_mod(
+            base_dir,
+            &item_mod.ident.to_string(),
+            path_attr.as_deref(),
+            src_files,
+        ) {
+            out_edges.push((resolved, mod_is_test));
+        }
+    }
+}
+
+fn resolve_out_of_line_mod(
+    base_dir: &Path,
+    ident: &str,
+    path_attr: Option<&str>,
+    src_files: &HashSet<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(rel) = path_attr {
+        return match_src_file(&base_dir.join(rel), src_files);
+    }
+    match_src_file(&base_dir.join(format!("{ident}.rs")), src_files)
+        .or_else(|| match_src_file(&base_dir.join(ident).join("mod.rs"), src_files))
+}
+
+fn match_src_file(candidate: &Path, src_files: &HashSet<PathBuf>) -> Option<PathBuf> {
+    if src_files.contains(candidate) {
+        return Some(candidate.to_path_buf());
+    }
+    let canonical = fs::canonicalize(candidate).ok()?;
+    src_files.contains(&canonical).then_some(canonical)
+}
+
+fn extract_path_attr(attrs: &[Attribute]) -> Option<String> {
+    attrs.iter().find_map(|attr| {
+        if !attr.path().is_ident("path") {
+            return None;
+        }
+        let Meta::NameValue(nv) = &attr.meta else {
+            return None;
+        };
+        let Expr::Lit(ExprLit {
+            lit: Lit::Str(lit_str),
+            ..
+        }) = &nv.value
+        else {
+            return None;
+        };
+        Some(lit_str.value())
+    })
 }
 
 fn target_root_kind_for_file(member: &MemberCrate, abs_path: &Path) -> TargetRootKind {
