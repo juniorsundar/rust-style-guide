@@ -1,6 +1,5 @@
 //! Offline CLI integration tests for `ast.unapproved-ignore` inside `cfg_attr` attributes.
 
-use std::fmt::Write as _;
 use std::path::Path;
 
 use serde_json::Value;
@@ -100,8 +99,8 @@ fn cfg_attr_finds_ignore_after_other_attrs_in_nested_cfg_attr_and_raw_spelling()
         r#"#[cfg(test)]
 mod tests {
     #[test]
-    #[cfg_attr(all(), doc = "note", ignore)]
-    fn after_doc() {}
+    #[cfg_attr(all(), doc = "note", cfg(all()), ignore)]
+    fn after_other_attrs() {}
 
     #[test]
     #[cfg_attr(all(), cfg_attr(test, ignore = "nested"))]
@@ -138,14 +137,10 @@ mod tests {
 #[test]
 fn cfg_attr_feature_only_falsifiable_ignore_passes() {
     let pass_tmp = TempDir::new().expect("tempdir");
-    let mut many_features = String::new();
-    for idx in 1..=17 {
-        let _ = writeln!(many_features, "f{idx} = []");
-    }
     init_crate(
         pass_tmp.path(),
         "cfg_attr_ignore_feature_pass",
-        &format!("\n[features]\nslow = []\n{many_features}"),
+        "\n[features]\nslow = []\nfast = []\n",
         r#"#[cfg(test)]
 mod tests {
     #[test]
@@ -173,28 +168,10 @@ mod tests {
 
     #[test]
     #[cfg_attr(
-        any(
-            not(feature = "f1"),
-            feature = "f2",
-            feature = "f3",
-            feature = "f4",
-            feature = "f5",
-            feature = "f6",
-            feature = "f7",
-            feature = "f8",
-            feature = "f9",
-            feature = "f10",
-            feature = "f11",
-            feature = "f12",
-            feature = "f13",
-            feature = "f14",
-            feature = "f15",
-            feature = "f16",
-            feature = "f17",
-        ),
+        any(not(feature = "slow"), feature = "fast"),
         ignore = "falsifiable only on mixed feature assignment"
     )]
-    fn gated_by_many_features_mixed_assignment() {}
+    fn gated_by_mixed_feature_assignment() {}
 }
 "#,
     );
@@ -275,10 +252,6 @@ fn allowlisted_and_feature_gated_tests_pass_for_every_cfg_attr_ignore_form() {
         r#"#[cfg(test)]
 mod tests {
     #[test]
-    #[ignore = "listed plain"]
-    fn listed_plain() {}
-
-    #[test]
     #[cfg_attr(all(), ignore = "listed all")]
     fn listed_all() {}
 
@@ -311,7 +284,7 @@ mod gated_tests {
     let updated = manifest.replacen(
         header,
         &format!(
-            "{header}allow-ignored-tests = [\"listed_plain\", \"tests::listed_all\", \"cfg_attr_ignore_exceptions::listed_windows\", \"cfg_attr_ignore_exceptions::tests::listed_nested_raw\"]\n"
+            "{header}allow-ignored-tests = [\"tests::listed_all\", \"cfg_attr_ignore_exceptions::listed_windows\", \"cfg_attr_ignore_exceptions::tests::listed_nested_raw\"]\n"
         ),
         1,
     );

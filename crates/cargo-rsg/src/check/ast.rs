@@ -699,12 +699,9 @@ pub(crate) fn visit_cfg_attr_items(
     cfg_test_gated: bool,
     visitor: &mut impl FnMut(TokenStream, bool),
 ) {
-    let mut predicates = Vec::new();
     visit_cfg_attr_items_with_predicates(
         tokens,
         cfg_test_gated,
-        0,
-        &mut predicates,
         &mut |attr_tokens, test_gated, _| visitor(attr_tokens, test_gated),
     );
 }
@@ -712,41 +709,37 @@ pub(crate) fn visit_cfg_attr_items(
 fn visit_cfg_attr_items_with_predicates(
     tokens: &TokenStream,
     cfg_test_gated: bool,
-    depth: usize,
-    predicates: &mut Vec<CfgPredicate>,
     visitor: &mut impl FnMut(TokenStream, bool, &[CfgPredicate]),
 ) {
-    if depth >= MAX_CFG_DEPTH {
-        return;
-    }
+    let mut stack = vec![(tokens.clone(), cfg_test_gated, Vec::new())];
 
-    let mut parts = split_at_commas(tokens.clone()).into_iter();
-    let Some(predicate_tokens) = parts.next() else {
-        return;
-    };
-    let predicate = parse_cfg_predicate(predicate_tokens, 0);
-    let test_gated = cfg_test_gated || cfg_value_without_test(&predicate) == Some(false);
-    predicates.push(predicate);
+    while let Some((current_tokens, current_test_gated, mut predicates)) = stack.pop() {
+        let mut parts = split_at_commas(current_tokens).into_iter();
+        let Some(predicate_tokens) = parts.next() else {
+            continue;
+        };
+        let predicate = parse_cfg_predicate(predicate_tokens, 0);
+        let test_gated = current_test_gated || cfg_value_without_test(&predicate) == Some(false);
+        predicates.push(predicate);
 
-    for attr_tokens in parts {
-        let mut iter = attr_tokens.clone().into_iter();
-        if let (Some(TokenTree::Ident(name)), Some(TokenTree::Group(args)), None) =
-            (iter.next(), iter.next(), iter.next())
-            && ident_is(&name, "cfg_attr")
-        {
-            visit_cfg_attr_items_with_predicates(
-                &args.stream(),
-                test_gated,
-                depth + 1,
-                predicates,
-                visitor,
-            );
-        } else {
-            visitor(attr_tokens, test_gated, predicates.as_slice());
+        let mut nested = Vec::new();
+        for attr_tokens in parts {
+            let mut iter = attr_tokens.clone().into_iter();
+            if let (Some(TokenTree::Ident(name)), Some(TokenTree::Group(args)), None) =
+                (iter.next(), iter.next(), iter.next())
+                && ident_is(&name, "cfg_attr")
+            {
+                nested.push((args.stream(), test_gated, predicates.clone()));
+            } else {
+                visitor(attr_tokens, test_gated, predicates.as_slice());
+            }
+        }
+
+        // Push in reverse so nested `cfg_attr` items are visited in source order.
+        for frame in nested.into_iter().rev() {
+            stack.push(frame);
         }
     }
-
-    predicates.pop();
 }
 
 fn find_unapproved_ignore_line(attrs: &[Attribute]) -> Option<usize> {
@@ -761,12 +754,9 @@ fn find_unapproved_ignore_line(attrs: &[Attribute]) -> Option<usize> {
             return None;
         };
         let mut found_unapproved = false;
-        let mut predicates = Vec::new();
         visit_cfg_attr_items_with_predicates(
             &list.tokens,
             false,
-            0,
-            &mut predicates,
             &mut |attr_tokens, _, enclosing_predicates| {
                 if !found_unapproved
                     && attr_tokens_is_ignore(&attr_tokens)
@@ -813,6 +803,7 @@ fn parse_cfg_attr_tokens(
     });
 }
 
+#[derive(Clone)]
 enum CfgPredicate {
     Test,
     Feature(String),
@@ -921,59 +912,54 @@ fn predicates_allow_conditional_ignore(predicates: &[CfgPredicate]) -> bool {
         return false;
     }
 
-    let mut assignments = vec![None; features.len()];
-    let mut steps_remaining = MAX_CFG_SOLVER_STEPS;
-    can_falsify_predicates(
+    let mut solver = CfgFalsifier {
         predicates,
-        &features,
-        &mut assignments,
-        0,
-        &mut steps_remaining,
-    )
+        features: &features,
+        assignments: vec![None; features.len()],
+        steps_remaining: MAX_CFG_SOLVER_STEPS,
+    };
+    solver.can_falsify(0)
 }
 
-fn can_falsify_predicates(
-    predicates: &[CfgPredicate],
-    features: &[String],
-    assignments: &mut [Option<bool>],
-    next_index: usize,
-    steps_remaining: &mut usize,
-) -> bool {
-    if *steps_remaining == 0 {
-        return false;
-    }
-    *steps_remaining -= 1;
+struct CfgFalsifier<'a> {
+    predicates: &'a [CfgPredicate],
+    features: &'a [String],
+    assignments: Vec<Option<bool>>,
+    steps_remaining: usize,
+}
 
-    let mut all_known_true = true;
-    for predicate in predicates {
-        match evaluate_in_test_build(predicate, features, assignments) {
-            Some(false) => return true,
-            Some(true) => {}
-            None => all_known_true = false,
+impl CfgFalsifier<'_> {
+    fn can_falsify(&mut self, next_index: usize) -> bool {
+        if self.steps_remaining == 0 {
+            return false;
         }
-    }
-    if all_known_true || next_index >= features.len() {
-        return false;
-    }
+        self.steps_remaining -= 1;
 
-    for value in [false, true] {
-        if let Some(slot) = assignments.get_mut(next_index) {
-            *slot = Some(value);
+        let mut all_known_true = true;
+        for predicate in self.predicates {
+            match evaluate_in_test_build(predicate, self.features, &self.assignments) {
+                Some(false) => return true,
+                Some(true) => {}
+                None => all_known_true = false,
+            }
         }
-        if can_falsify_predicates(
-            predicates,
-            features,
-            assignments,
-            next_index + 1,
-            steps_remaining,
-        ) {
-            return true;
+        if all_known_true || next_index >= self.features.len() {
+            return false;
         }
+
+        for value in [false, true] {
+            if let Some(slot) = self.assignments.get_mut(next_index) {
+                *slot = Some(value);
+            }
+            if self.can_falsify(next_index + 1) {
+                return true;
+            }
+        }
+        if let Some(slot) = self.assignments.get_mut(next_index) {
+            *slot = None;
+        }
+        false
     }
-    if let Some(slot) = assignments.get_mut(next_index) {
-        *slot = None;
-    }
-    false
 }
 
 fn collect_feature_only_names(predicate: &CfgPredicate, features: &mut Vec<String>) -> bool {
