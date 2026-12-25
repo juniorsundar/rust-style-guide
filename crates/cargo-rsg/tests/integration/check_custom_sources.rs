@@ -563,3 +563,172 @@ fn generated_paths_deduplication_and_exempt_stage6_audit() {
         "exempt crate test-only #[path] module must appear in Stage 6 exempt_test: {exempt_test:?}"
     );
 }
+
+fn write_prod_in_test_dirs_fixture(root: &Path) {
+    write_file(
+        root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/lib_loads_tests\", \"crates/bin_in_examples\", \"crates/reused_in_tests\"]\nresolver = \"3\"\n",
+    );
+
+    // Crate 1: library loads a file from `tests/` via `#[path]`.
+    write_file(
+        root,
+        "crates/lib_loads_tests/Cargo.toml",
+        "[package]\nname = \"lib_loads_tests\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    write_file(
+        root,
+        "crates/lib_loads_tests/src/lib.rs",
+        "#[path = \"../tests/helper.rs\"]\npub mod helper;\n",
+    );
+    write_file(
+        root,
+        "crates/lib_loads_tests/tests/helper.rs",
+        "pub async fn lib_async() {\n    core::future::ready(()).await;\n}\n",
+    );
+
+    // Crate 2: `[[bin]]` root under `examples/` with a child module.
+    write_file(
+        root,
+        "crates/bin_in_examples/Cargo.toml",
+        "[package]\nname = \"bin_in_examples\"\nversion = \"0.1.0\"\nedition = \"2024\"\nautoexamples = false\n\n[[bin]]\nname = \"tool\"\npath = \"examples/tool.rs\"\n",
+    );
+    write_file(
+        root,
+        "crates/bin_in_examples/examples/tool.rs",
+        "#![allow(unused, reason = \"test fixture\")]\n\nmod worker;\n\nfn main() {\n    let _ = worker::run;\n}\n",
+    );
+    write_file(
+        root,
+        "crates/bin_in_examples/examples/worker.rs",
+        "pub(crate) async fn run() {\n    core::future::ready(()).await;\n}\n",
+    );
+
+    // Crate 3: file in `tests/` used by both the library and an integration test.
+    write_file(
+        root,
+        "crates/reused_in_tests/Cargo.toml",
+        "[package]\nname = \"reused_in_tests\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    write_file(
+        root,
+        "crates/reused_in_tests/src/lib.rs",
+        "#[path = \"../tests/reused.rs\"]\npub mod reused;\n",
+    );
+    write_file(
+        root,
+        "crates/reused_in_tests/tests/reused.rs",
+        "#[expect(dead_code, reason = \"reused fixture\")]\nfn internal() {}\n\npub async fn reused_async() {\n    core::future::ready(()).await;\n}\n",
+    );
+    write_file(
+        root,
+        "crates/reused_in_tests/tests/suite.rs",
+        "mod reused;\n\n#[test]\nfn checks() {\n    let _ = reused::reused_async;\n}\n",
+    );
+}
+
+#[test]
+fn production_code_in_test_or_example_dirs_is_classified_as_production() {
+    let tmp = TempDir::new().expect("tempdir");
+    write_prod_in_test_dirs_fixture(tmp.path());
+    init_workspace(tmp.path());
+
+    let (passed, json) = check_json(tmp.path(), &[]);
+    assert!(
+        !passed,
+        "expected production code in tests/ and examples/ to fail check"
+    );
+
+    for (rule, path) in [
+        (
+            "profile.async-required",
+            "crates/lib_loads_tests/tests/helper.rs",
+        ),
+        (
+            "ast.crate-root-suppression",
+            "crates/bin_in_examples/examples/tool.rs",
+        ),
+        (
+            "profile.async-required",
+            "crates/bin_in_examples/examples/worker.rs",
+        ),
+        (
+            "profile.async-required",
+            "crates/reused_in_tests/tests/reused.rs",
+        ),
+    ] {
+        assert!(
+            has_diag(&json, rule, path),
+            "expected `{rule}` at `{path}`; diagnostics: {:?}",
+            diagnostics(&json)
+        );
+    }
+
+    let prod_suppressions = suppression_paths(&json, "production");
+    let test_suppressions = suppression_paths(&json, "test");
+    assert!(
+        prod_suppressions.contains(&"crates/bin_in_examples/examples/tool.rs".to_owned()),
+        "expected examples/tool.rs in production suppressions: {prod_suppressions:?}"
+    );
+    assert_eq!(
+        prod_suppressions
+            .iter()
+            .filter(|p| p.as_str() == "crates/reused_in_tests/tests/reused.rs")
+            .count(),
+        1,
+        "expected tests/reused.rs once in production suppressions: {prod_suppressions:?}"
+    );
+    assert!(
+        !test_suppressions.contains(&"crates/reused_in_tests/tests/reused.rs".to_owned()),
+        "tests/reused.rs must not be classified as test code: {test_suppressions:?}"
+    );
+}
+
+#[test]
+fn ordinary_integration_test_tree_remains_test_code() {
+    let tmp = TempDir::new().expect("tempdir");
+    write_file(
+        tmp.path(),
+        "Cargo.toml",
+        "[package]\nname = \"std_integration_tests\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    write_file(
+        tmp.path(),
+        "src/lib.rs",
+        "pub fn answer() -> u32 {\n    42\n}\n",
+    );
+    write_file(
+        tmp.path(),
+        "tests/integration/main.rs",
+        "mod support_mod;\n\n#[expect(dead_code, reason = \"test fixture\")]\nasync fn main_async() {\n    core::future::ready(()).await;\n}\n\n#[test]\nfn runs() {\n    let _ = support_mod::helper;\n}\n",
+    );
+    write_file(
+        tmp.path(),
+        "tests/integration/support_mod.rs",
+        "#[expect(dead_code, reason = \"test fixture\")]\nasync fn helper_unused() {\n    core::future::ready(()).await;\n}\n\npub(crate) async fn helper() {\n    core::future::ready(()).await;\n}\n",
+    );
+
+    init_workspace(tmp.path());
+
+    let (passed, json) = check_json(tmp.path(), &[]);
+    assert!(
+        passed,
+        "ordinary tests/integration/ tree should remain test code; diagnostics: {:?}",
+        diagnostics(&json)
+    );
+    assert!(
+        suppression_paths(&json, "production").is_empty(),
+        "no production suppressions expected"
+    );
+    let test_suppressions = suppression_paths(&json, "test");
+    for expected in [
+        "tests/integration/main.rs",
+        "tests/integration/support_mod.rs",
+    ] {
+        assert!(
+            test_suppressions.contains(&expected.to_owned()),
+            "expected `{expected}` in test suppressions: {test_suppressions:?}"
+        );
+    }
+}

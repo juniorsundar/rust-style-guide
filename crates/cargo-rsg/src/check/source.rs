@@ -158,7 +158,8 @@ fn collect_member_sources(
     for (abs_path, is_non_src_tree) in discovered_paths {
         let rel_path = rel_to_root(&ws.workspace_root, &abs_path);
         let target_root = target_root_kind_for_file(member, &abs_path);
-        let is_test_tree = is_non_src_tree || test_only_src_modules.contains(&abs_path);
+        let is_test_tree = !traversal.prod_reachable.contains(&abs_path)
+            && (is_non_src_tree || test_only_src_modules.contains(&abs_path));
         out_files.push(SourceFileEntry {
             abs_path,
             rel_path,
@@ -187,6 +188,7 @@ struct FileMods {
 
 struct TargetModuleTraversal {
     all_reachable: BTreeSet<PathBuf>,
+    prod_reachable: HashSet<PathBuf>,
     test_only: HashSet<PathBuf>,
 }
 
@@ -259,6 +261,7 @@ fn traverse_target_modules(
 
     TargetModuleTraversal {
         all_reachable,
+        prod_reachable,
         test_only,
     }
 }
