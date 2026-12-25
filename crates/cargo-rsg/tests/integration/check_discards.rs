@@ -218,6 +218,10 @@ const DISCARDS_IN_MACROS: &str = r"pub fn macros(send: fn() -> Result<u8, u8>) {
     }];
     let arms = vec![|| _ = send()]; //~
     let drops = vec![|| std::mem::drop(send())]; //~
+    let listed = vec![
+        || _ = send(), //~
+        || drop(send()), //~
+    ];
     select! {
         value = next() => {
             let _ = send(); //~
