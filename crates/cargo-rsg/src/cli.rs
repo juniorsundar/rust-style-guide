@@ -10,7 +10,7 @@ use crate::check::{CheckOptions, CheckReport, OutputFormat, run_check};
 use crate::contract::{ContractOptions, render_contract};
 use crate::reconcile::{ChangeKind, InitOptions, ReconcileReport, SyncOptions, run_init, run_sync};
 
-/// Unified Rust style guide guardrail CLI.
+/// Top-level command line of `cargo-rsg`.
 #[derive(Debug, Parser)]
 #[command(
     name = "cargo-rsg",
@@ -107,7 +107,7 @@ pub struct CheckArgs {
     /// Stop at the first failing verification stage.
     #[arg(long)]
     pub fail_fast: bool,
-    /// Run stages 1 to 3 and the audit, without `clippy-checks` or feature-matrix passes. Not a final check.
+    /// Skip docs, tests, `clippy-checks`, and feature-matrix passes. Not a final check.
     #[arg(long)]
     pub quick: bool,
     /// Pass `--locked` to Cargo and run cargo-deny, cargo-semver-checks, and cargo-machete where they apply.
@@ -259,7 +259,7 @@ fn handle_check(args: CheckArgs) -> ExitCode {
 fn print_check_human(report: &CheckReport) {
     if report.quick {
         println!(
-            "WARNING: --quick mode ran stages 1 to 3 only. Docs, tests, clippy-checks, and feature-matrix passes were skipped. Run full `cargo rsg check` before finishing."
+            "WARNING: --quick mode skipped docs, tests, clippy-checks, and feature-matrix passes. Run full `cargo rsg check` before finishing."
         );
     }
 

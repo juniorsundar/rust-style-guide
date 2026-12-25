@@ -169,7 +169,7 @@ A dependency inherited from `[workspace.dependencies]` is reported once, at the 
 
 Suppressions and `ignore` are found inside `cfg_attr` too, including nested `cfg_attr` and raw identifiers such as `r#allow`.
 
-An ignored test passes when a `#[cfg(...)]` naming a Cargo feature covers the test or an enclosing module in the same file. It also passes when `allow-ignored-tests` lists it, as `name` or `crate::name`, optionally with the inline modules that contain it (`tests::name`). A conditional ignore such as `#[cfg_attr(not(feature = "slow"), ignore = "slow")]` needs no entry, provided Cargo features alone decide it and some choice of features runs the test. All conditional ignores on one test are judged together. Platform conditions need an entry. So does a condition too large to decide, such as one that names more than 64 features.
+An ignored test passes when a `#[cfg(...)]` naming a Cargo feature covers the test or an enclosing module in the same file. It also passes when `allow-ignored-tests` lists it by function name (`name`). The entry may add the inline modules that contain the test (`tests::name`), the package name (`my-crate::name`), or both. A conditional ignore such as `#[cfg_attr(not(feature = "slow"), ignore = "slow")]` needs no entry, provided Cargo features alone decide it and some choice of features runs the test. All conditional ignores on one test are judged together. Platform conditions need an entry. So does a condition too large to decide, such as one that names more than 64 features.
 
 ### One sanctioned way
 
@@ -221,6 +221,10 @@ allow-dyn-trait = [
 | `config.allow-dyn-trait-invalid` | An `allow-dyn-trait` entry with an empty reason, or a path that is absolute, contains `..`, or is the workspace root. |
 
 Failures from Cargo and the optional tools are reported as `pipeline.fmt`, `pipeline.clippy`, `pipeline.clippy-checks`, `pipeline.feature-matrix`, `pipeline.doc`, `pipeline.test`, `pipeline.cargo-deny`, and `pipeline.cargo-semver-checks`.
+
+### Dependency policy (`--ci` only)
+
+`cargo rsg check --ci` runs `cargo-deny` for a `deny.toml` at the workspace root, and for one in any other non-exempt member directory. A member's file is run against that member alone, for the `[advisories]`, `[bans]`, `[licenses]`, and `[sources]` tables it declares. `pipeline.cargo-deny` is reported when a check fails, when `cargo-deny` is not installed, or when a member's file is invalid TOML or declares none of those tables. See [Adoption](adoption.md#dependency-policy-with-denytoml).
 
 ### Limits of the syntax checks
 

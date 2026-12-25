@@ -76,11 +76,13 @@ A suppression and `exempt-crates` audit summary always runs last. It is reported
 
 | Flag | Effect |
 | --- | --- |
-| `--quick` | Runs stages 1 to 3 and the audit for fast inner-loop iteration, without the extra Clippy passes or the feature matrix, and prints an explicit non-final banner. |
+| `--quick` | Runs stages 1 to 3 and the audit for fast inner-loop iteration, without the extra Clippy passes or the feature matrix, and prints an explicit non-final banner. With `--ci`, the optional tools still run. |
 | `--ci` | Adds `--locked` to every Clippy, rustdoc, and test command and runs the [optional tools](#optional-tools-under---ci). |
 | `--fail-fast` | Skips the remaining stages after the first failure. The audit still runs. |
 | `--format json` | Emits machine-readable JSON output. |
 | `--diff-base <ref>` | Adds an informational list of workspace crates touched relative to `<ref>`. |
+
+`check` also prints a large-file hint for each production file with more than 500 lines, not counting `#[cfg(test)]` items. Test files and exempt crates get none, and a hint never fails the check.
 
 #### Optional tools under `--ci`
 

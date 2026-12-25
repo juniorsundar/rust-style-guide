@@ -98,7 +98,7 @@ fn pipeline_default_and_quick_mode() {
     let quick_human = run_rsg(dir.path(), &["check", "--quick"]);
     assert!(quick_human.status.success());
     let quick_stdout = String::from_utf8_lossy(&quick_human.stdout);
-    assert!(quick_stdout.contains("WARNING: --quick mode ran stages 1 to 3 only."));
+    assert!(quick_stdout.contains("WARNING: --quick mode skipped docs, tests"));
     assert!(quick_stdout.contains("Run full `cargo rsg check` before finishing."));
 
     let quick_json_out = run_rsg(dir.path(), &["check", "--quick", "--format", "json"]);
