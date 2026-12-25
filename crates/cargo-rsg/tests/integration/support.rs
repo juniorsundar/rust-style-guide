@@ -163,3 +163,78 @@ fn run_git(dir: &Path, args: &[&str]) {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+/// A publish-disabled single crate whose `src/lib.rs` is `source`.
+pub(crate) fn crate_with(source: &str) -> TempDir {
+    let dir = TempDir::new().expect("create temp dir");
+    write_file(
+        dir.path(),
+        "Cargo.toml",
+        "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+    );
+    write_file(dir.path(), "src/lib.rs", "");
+    let init = run_rsg(dir.path(), &["init"]);
+    assert!(
+        init.status.success(),
+        "init failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    write_file(dir.path(), "src/lib.rs", source);
+    dir
+}
+
+/// Stage 1 diagnostics only: `--fail-fast` stops before compiling a failing fixture.
+pub(crate) fn check_stage_one(dir: &Path) -> Value {
+    check_json(dir, &["--quick", "--fail-fast"]).1
+}
+
+/// Sorted lines in `src/lib.rs` reported for `rule`.
+pub(crate) fn lines_for(report: &Value, rule: &str) -> Vec<u64> {
+    let mut lines: Vec<u64> = report["diagnostics"]
+        .as_array()
+        .expect("diagnostics array")
+        .iter()
+        .filter(|diag| diag["rule"] == rule)
+        .map(|diag| diag["line"].as_u64().expect("diagnostic line"))
+        .collect();
+    lines.sort_unstable();
+    lines
+}
+
+/// Lines of `source` marked with a trailing `//~` expectation are the expected findings.
+/// The marker is stripped before the fixture is written, so it never documents anything.
+pub(crate) fn assert_marked_lines(marked: &str, rule: &str) {
+    let expected: Vec<u64> = (1_u64..)
+        .zip(marked.lines())
+        .filter(|(_, line)| line.ends_with("//~"))
+        .map(|(number, _)| number)
+        .collect();
+    let mut source = String::new();
+    for line in marked.lines() {
+        source.push_str(line.strip_suffix("//~").unwrap_or(line).trim_end());
+        source.push('\n');
+    }
+    let dir = crate_with(&source);
+    let report = check_stage_one(dir.path());
+    assert_eq!(
+        lines_for(&report, rule),
+        expected,
+        "{rule} in:\n{source}\n{report:#}"
+    );
+}
+
+/// The new rules' findings in `report`, as `rule:line`.
+pub(crate) fn new_rule_findings(report: &Value) -> Vec<String> {
+    [
+        "ast.undocumented-discard",
+        "ast.no-ok-discard",
+        "ast.no-test-branch",
+    ]
+    .into_iter()
+    .flat_map(|rule| {
+        lines_for(report, rule)
+            .into_iter()
+            .map(move |line| format!("{rule}:{line}"))
+    })
+    .collect()
+}

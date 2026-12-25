@@ -300,7 +300,10 @@ fn no_dyn_trait_enforces_scope_builtin_exceptions_bypasses_and_audited_metadata(
         .as_array()
         .expect("diagnostics array")
         .iter()
-        .filter(|diag| diag["rule"] != "ast.no-test-branch")
+        .filter(|diag| {
+            diag["rule"] != "ast.no-test-branch"
+                || diag["path"] != "crates/internal-lib/src/allowed.rs"
+        })
     {
         let path = diag["path"].as_str().unwrap_or("");
         assert!(
