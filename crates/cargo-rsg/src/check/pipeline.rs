@@ -319,7 +319,7 @@ pub(crate) fn run_ci_tools_stage(
 ) -> Result<StageResult, CheckError> {
     let mut failed = run_deny_checks(ws, diagnostics)?;
 
-    if run_semver_checks(ws, diagnostics)? {
+    if run_semver_checks(ws, diagnostics, advisory_notes)? {
         failed = true;
     }
 
@@ -352,11 +352,14 @@ pub(crate) fn run_ci_tools_stage(
     })
 }
 
+/// Run `cargo-semver-checks` for publishable `library` crates, or note that it was skipped.
 fn run_semver_checks(
     ws: &WorkspaceInfo,
     diagnostics: &mut Vec<Diagnostic>,
+    advisory_notes: &mut Vec<String>,
 ) -> Result<bool, CheckError> {
     let mut failed = false;
+    let mut skipped = Vec::new();
     for member in &ws.members {
         if member.is_exempt || !member.profiles.contains(&Profile::Library) {
             continue;
@@ -378,18 +381,14 @@ fn run_semver_checks(
                     "Resolve SemVer compatibility issues or bump the major version.",
                 ));
             }
-            ToolOutcome::Missing => {
-                failed = true;
-                diagnostics.push(stage_diagnostic(
-                    "pipeline.cargo-semver-checks",
-                    format!(
-                        "cargo-semver-checks is required for publishable library `{}` in --ci mode",
-                        member.name
-                    ),
-                    "Install cargo-semver-checks and ensure it is on PATH.",
-                ));
-            }
+            ToolOutcome::Missing => skipped.push(member.name.as_str()),
         }
+    }
+    if !skipped.is_empty() {
+        advisory_notes.push(format!(
+            "cargo-semver-checks is not installed, so SemVer compatibility was not checked for: {}",
+            skipped.join(", ")
+        ));
     }
     Ok(failed)
 }

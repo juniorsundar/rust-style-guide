@@ -9,7 +9,7 @@ use std::process::{Command, Output};
 use serde_json::Value;
 use tempfile::TempDir;
 
-use crate::support::{cargo_rsg_bin, run_rsg, write_file};
+use crate::support::{cargo_rsg_bin, run_rsg, run_rsg_without_tool, write_file};
 
 fn run_rsg_with_path(dir: &Path, args: &[&str], prepend_bin: &Path) -> Output {
     let existing = env::var_os("PATH").unwrap_or_default();
@@ -345,4 +345,35 @@ fn semver_checks_follow_the_publish_setting_inherited_from_the_workspace() {
         );
         assert_eq!(log_file.exists(), expected_run, "publish = {publish}");
     }
+}
+
+#[test]
+fn semver_checks_are_optional_but_their_failures_block() {
+    let tmp = TempDir::new().expect("tempdir");
+    init_library_fixture(tmp.path(), false);
+    let locked = Command::new("cargo")
+        .args(["generate-lockfile"])
+        .current_dir(tmp.path())
+        .status()
+        .expect("generate Cargo.lock");
+    assert!(locked.success());
+
+    let args = ["check", "--ci", "--format", "json"];
+    let missing = run_rsg_without_tool(tmp.path(), &args, "cargo-semver-checks");
+    let report = String::from_utf8_lossy(&missing.stdout);
+    assert!(missing.status.success(), "{report}");
+    assert!(
+        report.contains("cargo-semver-checks is not installed") && report.contains("demo-lib"),
+        "the skipped check must be reported: {report}"
+    );
+
+    let stubs = TempDir::new().expect("stub bin dir");
+    write_stub(
+        stubs.path(),
+        "cargo-semver-checks",
+        "#!/bin/sh\necho 'major change' >&2\nexit 1\n",
+    );
+    let failing = run_rsg_with_path(tmp.path(), &args, stubs.path());
+    assert!(!failing.status.success());
+    assert!(String::from_utf8_lossy(&failing.stdout).contains("pipeline.cargo-semver-checks"));
 }
