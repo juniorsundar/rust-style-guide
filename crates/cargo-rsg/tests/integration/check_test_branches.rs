@@ -20,14 +20,13 @@ pub struct Probe {
     pub kept: u8,
 }
 
-pub fn macros() -> [bool; 7] {
+pub fn macros() -> [bool; 6] {
     [
         cfg!(test), //~
         std::cfg!(r#test), //~
         core::cfg!(all(unix, not(test))), //~
         cfg!(any(windows, all(unix, test))), //~
         cfg!(test,), //~
-        matches!(cfg!(test), true), //~
         !cfg![not(test)], //~
     ]
 }
@@ -115,14 +114,8 @@ pub mod mailer;
 #[cfg_attr(any(test, feature = "x"), path = "fake.rs")] //~
 pub mod sender;
 
-macro_rules! generates_a_swap {
-    () => {
-        #[cfg(not(test))] //~
-        pub fn generated() {}
-        #[cfg(test)]
-        mod generated_tests {}
-    };
-}
+#[cfg_attr(not(test), path = "real.rs")] //~
+pub mod receiver;
 
 extern "C" {
     #[cfg(not(test))] //~
@@ -132,25 +125,6 @@ extern "C" {
 pub fn block_item() {
     #[cfg(not(test))] //~
     use std::fmt as _;
-}
-
-macro_rules! generates_a_module_swap {
-    () => {
-        #[cfg_attr(test, path = "fake.rs")] //~
-        pub mod hidden;
-    };
-}
-
-some_items! {
-    #![cfg(not(test))] //~
-}
-
-cfg_if::cfg_if! {
-    if #[cfg(test)] { //~
-        pub fn chosen() {}
-    } else {
-        pub fn chosen() {}
-    }
 }
 "#;
 
@@ -192,27 +166,6 @@ pub mod support;
 #[cfg(all(test, unix))]
 pub fn only_in_unix_tests() {}
 
-// A predicate that holds with and without `test` gates nothing.
-#[cfg_attr(not(test), cfg(not(test)))]
-pub fn in_every_build() {}
-
-#[cfg_attr(test, cfg(test))]
-pub fn also_in_every_build() {}
-
-// These are in every test build, so nothing is swapped out of tests.
-#[cfg(any(test, all(not(test), feature = "x")))]
-pub fn with_the_feature() {}
-
-#[cfg(all(test, not(test)))]
-pub fn in_no_build() {}
-
-pub fn statement_in_every_build() {
-    #[cfg_attr(not(test), cfg(not(test)))]
-    std::hint::black_box(1_u8);
-    #[cfg_attr(test, cfg(any(test, feature = "x")))]
-    std::hint::black_box(2_u8);
-}
-
 #[cfg_attr(not(test), expect(dead_code, reason = "used by tests"))]
 pub fn kept() {}
 
@@ -222,9 +175,6 @@ pub struct Settings {
     pub verbose: u8,
     pub quiet: u8,
 }
-
-#[cfg_attr(not(test), path = "real.rs")]
-pub mod transport;
 
 #[cfg_attr(test, allow(unused, reason = "probe"))]
 pub fn annotated() {}
@@ -296,6 +246,8 @@ fn a_test_gated_arm_must_belong_to_a_test_only_variant() {
     Still,
     #[cfg(test)]
     Fake,
+    #[cfg(test)]
+    Scripted,
 }
 
 pub fn speed(mode: &Mode, ready: bool) -> u8 {
@@ -306,6 +258,8 @@ pub fn speed(mode: &Mode, ready: bool) -> u8 {
         Mode::Live | Mode::Fake => 0,
         #[cfg(test)] //~
         Some(Mode::Live | Mode::Fake) => 0,
+        #[cfg(test)] //~
+        Mode::Fake | Mode::Scripted => 0,
         #[cfg(test)]
         Some(Mode::Fake) => 0,
         #[cfg(test)] //~
@@ -344,6 +298,34 @@ pub fn write(sink: &Sink) -> u8 {
         dir.path(),
         "src/sink.rs",
         "pub enum Sink {\n    Real,\n    #[cfg(test)]\n    Fake,\n}\n",
+    );
+    let report = check_stage_one(dir.path());
+
+    assert_eq!(
+        new_rule_findings(&report),
+        Vec::<String>::new(),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn code_inside_macros_is_not_checked() {
+    let dir = crate_with(
+        r"pub fn run(send: fn() -> Result<u8, u8>) {
+    let _callbacks = vec![|| {
+        let _ = send().ok();
+        drop(send());
+        cfg!(test)
+    }];
+    macro_rules! template {
+        () => {
+            let _ = send();
+            #[cfg(not(test))]
+            fn swapped() {}
+        };
+    }
+}
+",
     );
     let report = check_stage_one(dir.path());
 

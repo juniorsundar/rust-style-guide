@@ -1,6 +1,6 @@
 //! Offline integration tests for `ast.undocumented-discard` and `ast.no-ok-discard`.
 
-use crate::support::{assert_marked_lines, check_stage_one, crate_with, new_rule_findings};
+use crate::support::assert_marked_lines;
 
 const UNDOCUMENTED: &str = "ast.undocumented-discard";
 
@@ -15,8 +15,9 @@ fn every_discard_form_without_a_comment_is_reported_at_its_line() {
     (_, _) = (send(), send()); //~
     let (_, _) = (send(), send()); //~
     let [_] = [send()]; //~
+    let (..) = (send(),); //~
+    Wrapper(_) = Wrapper(send()); //~
     let _ = { send() }; //~
-    let _ = send() else { return }; //~
     let closure = || {
         let _ = send(); //~
     };
@@ -52,11 +53,9 @@ fn a_comment_above_or_after_the_statement_documents_one_discard() {
     //
     // which can hold empty lines.
     let _ = send(3);
-    /* A block comment works too,
-
-       even across a blank line. */
-    let _ = send(4);
-    _ = send(5); /* trailing block comment */
+    /* A block comment does not count. */
+    let _ = send(4); //~
+    _ = send(5); /* nor does this one */ //~
     // Above the attribute.
     #[rustfmt::skip]
     let _ = send(6);
@@ -91,7 +90,6 @@ fn a_comment_above_or_after_the_statement_documents_one_discard() {
     let _ = send(21); let _ = send(22); //~
     // Not the first statement on its line.
     send(kept); let _ = send(23); //~
-    /* before it on the same line */ let _ = send(24); //~
     /// A doc comment documents an item, not this statement.
     let _ = send(30); //~
     let _ = send(25); send(26); // about the other call //~
@@ -100,12 +98,9 @@ fn a_comment_above_or_after_the_statement_documents_one_discard() {
         true => _ = send(27),
         false => _ = send(28), //~
     }
-    send(kept); /* begins after code
-    and ends on its own line */
+    let _url = "
+// inside a string that spans lines";
     let _ = send(31); //~
-    let _glob = "/*";
-    // A string holding `/*` does not swallow this comment.
-    let _ = send(32);
     // One comment covers one of the two.
     let _pair = (|| _ = send(33), || _ = send(34)); //~
 }
@@ -133,6 +128,8 @@ pub fn drops(mut holder: Holder, guard: u8, send: fn() -> u8) {
     drop(holder.sender.take()); //~
     drop(vec![guard]); //~
     drop((guard, send())); //~
+    drop((guard, 1)); //~
+    drop(&guard); //~
     drop(send()) //~
 }
 
@@ -151,10 +148,10 @@ pub async fn awaited(task: std::future::Ready<u8>) {
     drop(task.await); //~
 }
 
-pub fn ends_a_value_early(holder: Holder, guard: u8) {
+pub fn ends_a_value_early(holder: Holder, guard: u8, left: u8, right: u8) {
     drop(guard);
     drop(holder.sender);
-    drop((guard, 1));
+    drop((left, right));
     let value = holder_drop(guard);
     drop(value);
 }
@@ -193,83 +190,12 @@ fn discarding_through_ok_is_rejected_even_with_a_comment() {
         true => _ = send().ok(), //~
         false => {}
     }
-    // The value is used here, so `.ok()` hides nothing from the reader.
-    let _ = items.iter().position(|item| Some(*item) == send().ok());
+    // `.ok()` is rejected anywhere in the value, a closure included.
+    let _ = items.iter().position(|item| Some(*item) == send().ok()); //~
     // `?` hands the missing value to the caller.
     let _kept = send().ok();
 }
 ",
         "ast.no-ok-discard",
-    );
-}
-
-/// `syn` leaves macro arguments unparsed, so `let _` is found among their tokens.
-const DISCARDS_IN_MACROS: &str = r"pub fn macros(send: fn() -> Result<u8, u8>) {
-    let callbacks = vec![move || {
-        let _ = send(); //~
-        // The listener may already be gone.
-        let _ = send();
-        let _ = send(); // nobody waits for this
-        let _: Result<u8, u8> = send(); //~
-        _ = send(); //~
-        let (_, _) = (send(), send()); //~
-        drop(send()); //~
-    }];
-    let arms = vec![|| _ = send()]; //~
-    let drops = vec![|| std::mem::drop(send())]; //~
-    let listed = vec![
-        || _ = send(), //~
-        || drop(send()), //~
-    ];
-    select! {
-        value = next() => {
-            let _ = send(); //~
-        }
-    }
-    macro_rules! template {
-        ($value:expr) => {
-            let _ = $value; //~
-        };
-    }
-    statements! {
-        let _ = send(); //~
-        #[cfg(test)]
-        mod probes {
-            fn probe() {
-                let _ = send();
-            }
-        }
-        #[cfg(test)]
-        let _ = send();
-        match ready() {
-            #[cfg(test)]
-            true => _ = send(),
-            false => {}
-        }
-    }
-    // Neither of these runs its argument.
-    let _text = stringify!(_ = send());
-    macro_rules! matches_tokens {
-        (let _ = $value:expr;) => {
-            $value
-        };
-    }
-    matches!(callbacks.len(), 0);
-}
-";
-
-#[test]
-fn let_discards_inside_macro_arguments_follow_the_same_rules() {
-    assert_marked_lines(DISCARDS_IN_MACROS, UNDOCUMENTED);
-
-    let dir = crate_with(
-        "pub fn run(send: fn() -> Result<u8, u8>) {\n    let _list = vec![|| {\n        // why\n        let _ = send().ok();\n        // why\n        _ = send().ok();\n    }];\n}\n",
-    );
-    let report = check_stage_one(dir.path());
-
-    assert_eq!(
-        new_rule_findings(&report),
-        ["ast.no-ok-discard:4", "ast.no-ok-discard:6"],
-        "{report:#}"
     );
 }

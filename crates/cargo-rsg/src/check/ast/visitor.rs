@@ -6,20 +6,19 @@ use std::path::PathBuf;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
-    Arm, Attribute, Block, ExprAssign, ExprAsync, ExprCall, Field, File, ForeignItem, ImplItem,
-    ImplItemFn, ImplItemType, Item, ItemFn, ItemImpl, ItemMod, ItemTrait, ItemType, Local, Macro,
-    Signature, Stmt, TraitItem, TraitItemFn, TraitItemType, TypeTraitObject, Variant,
+    Arm, Attribute, Block, ExprAssign, ExprAsync, ExprCall, Field, File, ImplItem, ImplItemFn,
+    ImplItemType, Item, ItemFn, ItemImpl, ItemMod, ItemTrait, ItemType, Local, Macro, Signature,
+    Stmt, TraitItem, TraitItemFn, TraitItemType, TypeTraitObject, Variant,
 };
 
 use crate::check::ast::aliases::AliasStack;
 use crate::check::ast::cfg::{
     TestGating, attrs_have_cfg_test, attrs_have_feature_gate, attrs_have_test_attr,
-    foreign_item_attrs, impl_item_attrs, item_attrs, trait_item_attrs,
+    impl_item_attrs, item_attrs, trait_item_attrs,
 };
 use crate::check::ast::comments::SourceComments;
 use crate::check::ast::discards::{self, Extent};
 use crate::check::ast::dyn_trait::{TypeAliasContext, check_dyn_trait_object};
-use crate::check::ast::macro_discards;
 use crate::check::ast::signatures::{check_function_signature, collect_into_path_params};
 use crate::check::ast::suppressions::{
     BANNED_LINT_GROUPS, extract_suppressions, find_unapproved_ignore_line,
@@ -80,8 +79,6 @@ pub(super) struct AstVisitor<'a, 'ast> {
     enclosing: Vec<Extent>,
     /// Attributes already checked for test branches where their owner was known.
     checked_attrs: HashSet<*const Attribute>,
-    /// The site of the next item to be visited: `BlockItem` for one declared inside a block.
-    next_item_site: Site,
     test_arms: &'a mut TestArms,
     diagnostics: &'a mut Vec<Diagnostic>,
     audit: &'a mut SuppressionAudit,
@@ -112,7 +109,6 @@ impl<'a> AstVisitor<'a, '_> {
             comments: SourceComments::default(),
             enclosing: Vec::new(),
             checked_attrs: HashSet::new(),
-            next_item_site: Site::Item,
             test_arms,
             diagnostics,
             audit,
@@ -520,7 +516,7 @@ impl<'ast> Visit<'ast> for AstVisitor<'_, 'ast> {
 
     fn visit_arm(&mut self, arm: &'ast Arm) {
         self.enclosing.push(Extent::of(arm));
-        self.check_test_gates(&arm.attrs, Site::Arm);
+        self.check_test_gates(&arm.attrs, Site::Item);
         if self.enforces_statement_rules() {
             self.test_arms.record_arm(self.entry, arm);
         }
@@ -530,8 +526,10 @@ impl<'ast> Visit<'ast> for AstVisitor<'_, 'ast> {
 
     fn visit_stmt(&mut self, stmt: &'ast Stmt) {
         self.enclosing.push(Extent::of(stmt));
-        if matches!(stmt, Stmt::Item(_)) {
-            self.next_item_site = Site::BlockItem;
+        if let Stmt::Item(item) = stmt
+            && let Some(attrs) = item_attrs(item)
+        {
+            self.check_test_gates(attrs, Site::Code);
         }
         visit::visit_stmt(self, stmt);
         self.enclosing.pop();
@@ -552,24 +550,9 @@ impl<'ast> Visit<'ast> for AstVisitor<'_, 'ast> {
 
     fn visit_macro(&mut self, node: &'ast Macro) {
         if self.enforces_statement_rules() {
-            let executed = macro_discards::executed_tokens(node);
-            test_branch::check_macro(self.entry, node, executed.clone(), self.diagnostics);
-            macro_discards::check_macro(
-                self.entry,
-                executed,
-                &self.aliases,
-                &mut self.comments,
-                self.diagnostics,
-            );
+            test_branch::check_macro(self.entry, node, self.diagnostics);
         }
         visit::visit_macro(self, node);
-    }
-
-    fn visit_foreign_item(&mut self, item: &'ast ForeignItem) {
-        if let Some(attrs) = foreign_item_attrs(item) {
-            self.check_test_gates(attrs, Site::Item);
-        }
-        visit::visit_foreign_item(self, item);
     }
 
     fn visit_expr_async(&mut self, expr_async: &'ast ExprAsync) {
@@ -581,9 +564,8 @@ impl<'ast> Visit<'ast> for AstVisitor<'_, 'ast> {
     }
 
     fn visit_item(&mut self, item: &'ast Item) {
-        let site = std::mem::replace(&mut self.next_item_site, Site::Item);
         if let Some(attrs) = item_attrs(item) {
-            self.check_test_gates(attrs, site);
+            self.check_test_gates(attrs, Site::Item);
         }
         let prev_test = self.in_test_scope;
         let prev_feature = self.in_feature_gate;

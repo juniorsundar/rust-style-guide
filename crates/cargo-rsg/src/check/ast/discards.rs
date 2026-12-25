@@ -5,8 +5,8 @@ use syn::ext::IdentExt as _;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
-    Block, Expr, ExprAssign, ExprAwait, ExprCall, ExprMethodCall, FieldValue, Local, Macro, Pat,
-    Stmt, Type,
+    Expr, ExprAssign, ExprCall, ExprInfer, ExprMethodCall, ExprPath, Local, PatIdent, PatRest,
+    PatWild, Type,
 };
 
 use crate::check::ast::aliases::AliasStack;
@@ -41,13 +41,10 @@ pub(super) fn check_local(
     let Some(init) = &local.init else {
         return;
     };
-    // With `else`, the pattern is a test on the value, so only a bare `_` discards it.
-    let discards = if init.diverge.is_some() {
-        is_wildcard(&local.pat)
-    } else {
-        binds_nothing(&local.pat)
-    };
-    if !discards {
+    let mut bindings = Bindings::default();
+    bindings.visit_pat(&local.pat);
+    // With `else`, the pattern tests the value instead of discarding it.
+    if init.diverge.is_some() || !bindings.discard_everything() {
         return;
     }
     let extent = Extent::of(local);
@@ -67,7 +64,9 @@ pub(super) fn check_assign(
     comments: &mut SourceComments,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    if !assignee_binds_nothing(&assign.left) {
+    let mut bindings = Bindings::default();
+    bindings.visit_expr(&assign.left);
+    if !bindings.discard_everything() {
         return;
     }
     let start = assign.left.span().start();
@@ -75,8 +74,8 @@ pub(super) fn check_assign(
     require_comment(entry, start, enclosing, comments, diagnostics);
 }
 
-/// Check `drop(...)`. Ending a named value early needs no comment, but dropping a value
-/// computed on the spot throws it away.
+/// Check `drop(...)`. Dropping anything but a variable, a field, or a tuple of those needs a
+/// comment.
 pub(super) fn check_call(
     entry: &SourceFileEntry,
     call: &ExprCall,
@@ -89,7 +88,7 @@ pub(super) fn check_call(
         return;
     };
     reject_ok(entry, value, call.span().start().line, diagnostics);
-    if computes(value) {
+    if !is_place(value) {
         require_comment(entry, call.span().start(), enclosing, comments, diagnostics);
     }
 }
@@ -116,27 +115,15 @@ fn dropped_value<'a>(call: &'a ExprCall, aliases: &AliasStack<'_>) -> Option<&'a
     }
 }
 
-/// True when evaluating `value` runs a call, a macro, or an `.await`.
-fn computes(value: &Expr) -> bool {
-    struct Finder(bool);
-    impl<'ast> Visit<'ast> for Finder {
-        fn visit_expr_call(&mut self, _: &'ast ExprCall) {
-            self.0 = true;
-        }
-        fn visit_expr_method_call(&mut self, _: &'ast ExprMethodCall) {
-            self.0 = true;
-        }
-        fn visit_expr_await(&mut self, _: &'ast ExprAwait) {
-            self.0 = true;
-        }
-        fn visit_macro(&mut self, node: &'ast Macro) {
-            self.0 = true;
-            visit::visit_macro(self, node);
-        }
+/// True for a variable or field, or a tuple of them: dropping it only ends a value early.
+fn is_place(value: &Expr) -> bool {
+    if let Expr::Field(field) = value {
+        is_place(&field.base)
+    } else if let Expr::Tuple(tuple) = value {
+        tuple.elems.iter().all(is_place)
+    } else {
+        matches!(value, Expr::Path(_))
     }
-    let mut finder = Finder(false);
-    finder.visit_expr(value);
-    finder.0
 }
 
 fn reject_ok(
@@ -145,19 +132,16 @@ fn reject_ok(
     line: usize,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    if hides_error(value) {
-        report_ok(entry, line, diagnostics);
+    if !hides_error(value) {
+        return;
     }
-}
-
-pub(super) fn report_ok(entry: &SourceFileEntry, line: usize, diagnostics: &mut Vec<Diagnostic>) {
     diagnostics.push(Diagnostic {
         rule: "ast.no-ok-discard".to_owned(),
         severity: Severity::Error,
         path: Some(entry.rel_path.clone()),
         line: Some(line),
         crate_name: Some(entry.crate_name.clone()),
-        message: "`.ok()` on a discarded value hides that an error was dropped".to_owned(),
+        message: "`.ok()` in a discarded value hides that an error was dropped".to_owned(),
         help: Some(
             "Remove `.ok()` and handle the error, or discard the `Result` itself with a comment saying why."
                 .to_owned(),
@@ -165,87 +149,27 @@ pub(super) fn report_ok(entry: &SourceFileEntry, line: usize, diagnostics: &mut 
     });
 }
 
-/// True when the value being discarded was made by `.ok()`. Arguments are not searched,
-/// because an `Option` passed to a function is used.
+/// True when `.ok()`, or a path ending in `::ok` such as `Result::ok`, appears anywhere in the
+/// discarded value.
 fn hides_error(value: &Expr) -> bool {
-    is_ok_call(value) || value_sources(value).into_iter().any(hides_error)
-}
-
-fn is_ok_call(value: &Expr) -> bool {
-    if let Expr::MethodCall(call) = value {
-        call.method.unraw() == "ok" && call.args.is_empty()
-    } else if let Expr::Call(call) = value
-        && let Expr::Path(function) = call.func.as_ref()
-    {
-        let mut names = function.path.segments.iter().rev();
-        names.next().is_some_and(|name| name.ident.unraw() == "ok")
-            && if let Some(qualified) = &function.qself {
-                // `<Result<T, E>>::ok`
-                is_result_type(&qualified.ty)
-            } else {
-                names
-                    .next()
-                    .is_some_and(|name| name.ident.unraw() == "Result")
-            }
-    } else {
-        false
+    struct Finder(bool);
+    impl<'ast> Visit<'ast> for Finder {
+        fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
+            self.0 |= call.method.unraw() == "ok" && call.args.is_empty();
+            visit::visit_expr_method_call(self, call);
+        }
+        fn visit_expr_path(&mut self, function: &'ast ExprPath) {
+            let segments = &function.path.segments;
+            // `<Result<T, E>>::ok` has one segment and a `qself`.
+            self.0 |= (function.qself.is_some() || segments.len() > 1)
+                && segments
+                    .last()
+                    .is_some_and(|name| name.ident.unraw() == "ok");
+        }
     }
-}
-
-fn is_result_type(node: &Type) -> bool {
-    matches!(node, Type::Path(named) if named
-        .path
-        .segments
-        .last()
-        .is_some_and(|name| name.ident.unraw() == "Result"))
-}
-
-/// The expressions whose value ends up in `value`.
-fn value_sources(value: &Expr) -> Vec<&Expr> {
-    if let Expr::MethodCall(node) = value {
-        vec![&node.receiver]
-    } else if let Expr::Paren(node) = value {
-        vec![&node.expr]
-    } else if let Expr::Group(node) = value {
-        vec![&node.expr]
-    } else if let Expr::Reference(node) = value {
-        vec![&node.expr]
-    } else if let Expr::Unary(node) = value {
-        vec![&node.expr]
-    } else if let Expr::Cast(node) = value {
-        vec![&node.expr]
-    } else if let Expr::Field(node) = value {
-        vec![&node.base]
-    } else if let Expr::Await(node) = value {
-        vec![&node.base]
-    } else if let Expr::Binary(node) = value {
-        vec![&node.left, &node.right]
-    } else if let Expr::Tuple(node) = value {
-        node.elems.iter().collect()
-    } else if let Expr::Array(node) = value {
-        node.elems.iter().collect()
-    } else if let Expr::Block(node) = value {
-        tail(&node.block).into_iter().collect()
-    } else if let Expr::Unsafe(node) = value {
-        tail(&node.block).into_iter().collect()
-    } else if let Expr::If(node) = value {
-        let otherwise = node.else_branch.as_ref().map(|(_, branch)| branch.as_ref());
-        tail(&node.then_branch)
-            .into_iter()
-            .chain(otherwise)
-            .collect()
-    } else if let Expr::Match(node) = value {
-        node.arms.iter().map(|arm| arm.body.as_ref()).collect()
-    } else {
-        Vec::new()
-    }
-}
-
-fn tail(block: &Block) -> Option<&Expr> {
-    match block.stmts.last() {
-        Some(Stmt::Expr(expr, None)) => Some(expr),
-        _ => None,
-    }
+    let mut finder = Finder(false);
+    finder.visit_expr(value);
+    finder.0
 }
 
 /// A comment may sit above the discard itself, or above or after what encloses it.
@@ -264,65 +188,45 @@ fn require_comment(
     }
 }
 
-fn is_wildcard(pattern: &Pat) -> bool {
-    if let Pat::Type(typed) = pattern {
-        is_wildcard(&typed.pat)
-    } else if let Pat::Paren(paren) = pattern {
-        is_wildcard(&paren.pat)
-    } else {
-        matches!(pattern, Pat::Wild(_))
+/// Looks for names, `_` and `..` in a pattern, or in the left side of an assignment.
+#[derive(Default)]
+struct Bindings {
+    named: bool,
+    wildcard: bool,
+}
+
+impl Bindings {
+    fn discard_everything(&self) -> bool {
+        self.wildcard && !self.named
     }
 }
 
-/// True for `_` and for destructuring patterns whose every leaf is `_` or `..`.
-fn binds_nothing(pattern: &Pat) -> bool {
-    if let Pat::Type(typed) = pattern {
-        binds_nothing(&typed.pat)
-    } else if let Pat::Paren(paren) = pattern {
-        binds_nothing(&paren.pat)
-    } else if let Pat::Reference(reference) = pattern {
-        binds_nothing(&reference.pat)
-    } else if let Pat::Tuple(tuple) = pattern {
-        // `let () = ...` asserts a type and throws nothing away.
-        !tuple.elems.is_empty() && tuple.elems.iter().all(binds_nothing)
-    } else if let Pat::Slice(slice) = pattern {
-        !slice.elems.is_empty() && slice.elems.iter().all(binds_nothing)
-    } else if let Pat::TupleStruct(tuple) = pattern {
-        tuple.elems.iter().all(binds_nothing)
-    } else if let Pat::Struct(fields) = pattern {
-        fields.fields.iter().all(|field| binds_nothing(&field.pat))
-    } else {
-        matches!(pattern, Pat::Wild(_) | Pat::Rest(_))
+impl<'ast> Visit<'ast> for Bindings {
+    fn visit_pat_ident(&mut self, _: &'ast PatIdent) {
+        self.named = true;
     }
+    fn visit_expr_path(&mut self, _: &'ast ExprPath) {
+        self.named = true;
+    }
+    // In `Wrapper(_) = ...` the callee names a type, not a binding.
+    fn visit_expr_call(&mut self, call: &'ast ExprCall) {
+        for argument in &call.args {
+            self.visit_expr(argument);
+        }
+    }
+    fn visit_pat_rest(&mut self, _: &'ast PatRest) {
+        self.wildcard = true;
+    }
+    fn visit_pat_wild(&mut self, _: &'ast PatWild) {
+        self.wildcard = true;
+    }
+    fn visit_expr_infer(&mut self, _: &'ast ExprInfer) {
+        self.wildcard = true;
+    }
+    fn visit_type(&mut self, _: &'ast Type) {}
 }
 
-/// The expression form of [`binds_nothing`], for the left side of an assignment.
-fn assignee_binds_nothing(assignee: &Expr) -> bool {
-    if let Expr::Paren(paren) = assignee {
-        assignee_binds_nothing(&paren.expr)
-    } else if let Expr::Tuple(tuple) = assignee {
-        !tuple.elems.is_empty() && tuple.elems.iter().all(assignee_binds_nothing)
-    } else if let Expr::Array(array) = assignee {
-        !array.elems.is_empty() && array.elems.iter().all(assignee_binds_nothing)
-    } else if let Expr::Call(call) = assignee {
-        call.args.iter().all(assignee_binds_nothing)
-    } else if let Expr::Struct(fields) = assignee {
-        fields
-            .fields
-            .iter()
-            .all(|field: &FieldValue| assignee_binds_nothing(&field.expr))
-    } else if let Expr::Range(range) = assignee {
-        range.start.is_none() && range.end.is_none()
-    } else {
-        matches!(assignee, Expr::Infer(_))
-    }
-}
-
-pub(super) fn report_undocumented(
-    entry: &SourceFileEntry,
-    line: usize,
-    diagnostics: &mut Vec<Diagnostic>,
-) {
+fn report_undocumented(entry: &SourceFileEntry, line: usize, diagnostics: &mut Vec<Diagnostic>) {
     diagnostics.push(Diagnostic {
         rule: "ast.undocumented-discard".to_owned(),
         severity: Severity::Error,

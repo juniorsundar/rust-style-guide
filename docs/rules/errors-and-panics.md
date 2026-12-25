@@ -51,7 +51,7 @@ Where a user-facing boundary hides an underlying parser error on purpose, keep `
 
 ## Discarding a `Result`
 
-You **MUST** handle every `Result`. When a failure really can be ignored, write `let _ = ...` and say why in a comment directly above it or after it on the same line. The same holds for any discarded value in production code (enforced in [Deterministic guardrails](../guardrails.md#discards-and-test-branches)).
+You **MUST** handle every `Result`. When a failure really can be ignored, write `let _ = ...` and say why in a `//` comment directly above it or after it on the same line. The same holds for every [discard](../guardrails.md#discards-and-test-branches) in production code.
 
 ```rust
 pub fn acknowledge(shutdown: &std::sync::mpsc::Sender<()>) {
@@ -60,7 +60,7 @@ pub fn acknowledge(shutdown: &std::sync::mpsc::Sender<()>) {
 }
 ```
 
-You **MUST NOT** discard through `.ok()`. `clippy::unused_result_ok` rejects `result.ok();`, and `cargo-rsg` rejects `let _ = result.ok();` even with a comment, because `.ok()` hides that an error was dropped. You **MUST NOT** hide a discard in `let _ignored = ...;` either. No check catches it when the value comes from a function call.
+You **MUST NOT** discard through `.ok()`. `clippy::unused_result_ok` rejects `result.ok();`, and `cargo-rsg` rejects `.ok()` anywhere in a discarded value, even with a comment, because `.ok()` hides that an error was dropped. You **MUST NOT** hide a discard in `let _ignored = ...;` either. No check catches it when the value comes from a function call.
 
 ## Panic and assertion policy
 

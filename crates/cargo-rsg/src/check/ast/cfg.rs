@@ -3,7 +3,7 @@
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::ext::IdentExt as _;
 use syn::meta::ParseNestedMeta;
-use syn::{Attribute, ForeignItem, Ident, ImplItem, Item, Lit, Meta, Path, TraitItem};
+use syn::{Attribute, Ident, ImplItem, Item, Lit, Meta, Path, TraitItem};
 
 /// Maximum nesting depth for `cfg` / `cfg_attr` recursion on untrusted source files.
 const MAX_CFG_DEPTH: usize = 64;
@@ -65,57 +65,20 @@ pub(super) enum CfgPredicate {
 impl CfgPredicate {
     /// True when `test` appears anywhere in the predicate.
     pub(super) fn mentions_test(&self) -> bool {
-        self.has_test(Nots::Even) || self.has_test(Nots::Odd)
-    }
-
-    /// True when `test` appears under an odd number of `not`s, so that turning tests on can
-    /// turn the predicate off.
-    pub(super) fn negates_test(&self) -> bool {
-        self.has_test(Nots::Odd)
-    }
-
-    /// True when the code can be compiled into production and still be left out of tests.
-    pub(super) fn swaps_out_of_tests(&self) -> bool {
-        self.negates_test()
-            && cfg_value(self, Build::Production) != Some(false)
-            && cfg_value(self, Build::Test) != Some(true)
-    }
-
-    /// True when the predicate holds with and without `test`, whatever else is set.
-    pub(super) fn always_holds(&self) -> bool {
-        [Build::Production, Build::Test]
-            .into_iter()
-            .all(|build| cfg_value(self, build) == Some(true))
-    }
-
-    /// True when the predicate cannot hold without `test`.
-    pub(super) fn requires_test(&self) -> bool {
-        cfg_value_without_test(self) == Some(false)
-    }
-
-    /// True when `test` appears under a number of `not`s of the wanted parity.
-    fn has_test(&self, wanted: Nots) -> bool {
         match self {
-            Self::Test => wanted == Nots::Even,
-            Self::Not(inner) => inner.has_test(wanted.flip()),
-            Self::All(items) | Self::Any(items) => items.iter().any(|item| item.has_test(wanted)),
+            Self::Test => true,
+            Self::Not(inner) => inner.mentions_test(),
+            Self::All(items) | Self::Any(items) => items.iter().any(Self::mentions_test),
             Self::Feature(_) | Self::Other => false,
         }
     }
-}
 
-/// Whether a count of enclosing `not`s is even or odd.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Nots {
-    Even,
-    Odd,
-}
-
-impl Nots {
-    fn flip(self) -> Self {
+    /// True when `test` appears inside a `not(...)`.
+    pub(super) fn negates_test(&self) -> bool {
         match self {
-            Self::Even => Self::Odd,
-            Self::Odd => Self::Even,
+            Self::Not(inner) => inner.mentions_test(),
+            Self::All(items) | Self::Any(items) => items.iter().any(Self::negates_test),
+            Self::Test | Self::Feature(_) | Self::Other => false,
         }
     }
 }
@@ -235,32 +198,21 @@ fn parse_cfg_predicate(predicate: TokenStream, depth: usize) -> CfgPredicate {
     }
 }
 
-/// Whether `test` is set.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Build {
-    Production,
-    Test,
-}
-
 /// Evaluate a `cfg` predicate with `test` disabled; `None` means it depends on other configuration.
 fn cfg_value_without_test(predicate: &CfgPredicate) -> Option<bool> {
-    cfg_value(predicate, Build::Production)
-}
-
-fn cfg_value(predicate: &CfgPredicate, build: Build) -> Option<bool> {
     match predicate {
-        CfgPredicate::Test => Some(build == Build::Test),
+        CfgPredicate::Test => Some(false),
         CfgPredicate::Feature(_) | CfgPredicate::Other => None,
-        CfgPredicate::Not(inner) => cfg_value(inner, build).map(|value| !value),
-        CfgPredicate::All(items) => combine_cfg_values(items, CombineOp::All, build),
-        CfgPredicate::Any(items) => combine_cfg_values(items, CombineOp::Any, build),
+        CfgPredicate::Not(inner) => cfg_value_without_test(inner).map(|value| !value),
+        CfgPredicate::All(items) => combine_cfg_values(items, CombineOp::All),
+        CfgPredicate::Any(items) => combine_cfg_values(items, CombineOp::Any),
     }
 }
 
 /// Combine `all(...)` or `any(...)` arguments.
-fn combine_cfg_values(items: &[CfgPredicate], op: CombineOp, build: Build) -> Option<bool> {
+fn combine_cfg_values(items: &[CfgPredicate], op: CombineOp) -> Option<bool> {
     let deciding = op.deciding_value();
-    let values: Vec<Option<bool>> = items.iter().map(|item| cfg_value(item, build)).collect();
+    let values: Vec<Option<bool>> = items.iter().map(cfg_value_without_test).collect();
     if values.contains(&Some(deciding)) {
         Some(deciding)
     } else if values.contains(&None) {
@@ -509,16 +461,6 @@ pub(super) fn item_attrs(item: &Item) -> Option<&[Attribute]> {
         Item::Union(node) => Some(&node.attrs),
         Item::Use(node) => Some(&node.attrs),
         Item::Verbatim(_) | _ => None,
-    }
-}
-
-pub(super) fn foreign_item_attrs(item: &ForeignItem) -> Option<&[Attribute]> {
-    match item {
-        ForeignItem::Fn(node) => Some(node.attrs.as_slice()),
-        ForeignItem::Static(node) => Some(node.attrs.as_slice()),
-        ForeignItem::Type(node) => Some(node.attrs.as_slice()),
-        ForeignItem::Macro(node) => Some(node.attrs.as_slice()),
-        ForeignItem::Verbatim(_) | _ => None,
     }
 }
 

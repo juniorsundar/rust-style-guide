@@ -96,7 +96,7 @@ mod tests {
 }
 ```
 
-Production code **MUST NOT** behave differently under test (enforced in [Deterministic guardrails](../guardrails.md#discards-and-test-branches)). Test-only modules, items, methods, enum variants, and the arms for those variants are allowed, because they add to test builds without changing what production code does.
+Production code **MUST NOT** behave differently under test (enforced in [Deterministic guardrails](../guardrails.md#discards-and-test-branches)). Test-only modules, items, methods, enum variants, and the arms for those variants are allowed, because they add to test builds without changing what production code does. An item declared inside a function body counts as a statement, so it cannot be test-gated.
 
 Tests under `tests/` link against the library built without `cfg(test)`, so they cannot see the fake and should exercise real boundaries. A component test that needs a fake becomes a unit test under `src/`.
 

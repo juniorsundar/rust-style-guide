@@ -76,7 +76,7 @@ Rustdoc is verified with `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-
 
 An unhandled `Result` is a `rustc` `unused_must_use` warning, which fails `cargo rsg check`. `clippy::unused_result_ok` rejects a bare `expr.ok();`. A discarded lock guard is denied by `rustc`'s `let_underscore_lock`, and `clippy::let_underscore_future` flags a discarded future.
 
-No lint objects to `let _ = expr;`. In production code, `cargo-rsg` [requires a comment](#discards-and-test-branches) saying why, and rejects `let _ = expr.ok();`. Neither catches `let _ignored = expr;` when `expr` is a function call, so catch that in review.
+No lint objects to `let _ = expr;`. In production code, `cargo-rsg` [requires a comment](#discards-and-test-branches) saying why, and rejects `.ok()` in a discarded value. Neither catches `let _ignored = expr;` when `expr` is a function call, so catch that in review.
 
 ### Imports, manifests, code shape, concurrency, `unsafe`, and suppression hygiene
 
@@ -206,35 +206,31 @@ These three rules apply to production code.
 | Rule | What it rejects |
 | --- | --- |
 | `ast.undocumented-discard` | A discard with no comment saying why. |
-| `ast.no-ok-discard` | Discarding what `.ok()` returned, with or without a comment, because it hides that an error was dropped. |
+| `ast.no-ok-discard` | A discarded value with `.ok()`, or a path ending in `::ok` such as `Result::ok`, anywhere in it, closures included. A comment does not excuse it, because `.ok()` hides that an error was dropped. |
 | `ast.no-test-branch` | Production code that behaves differently under test. |
 
 A discard is any of these.
 
 - `let _ = ..`, `let _: T = ..`, or `_ = ..`.
-- A pattern that binds nothing, such as `(_, _) = ..` or `let (_, _) = ..`.
-- `drop(..)` when its argument contains a call, a method call, a macro, or an `.await`. `drop(guard)` and `drop(self.field)` only end a value early and need nothing.
+- A pattern with `_` or `..` that binds no name, such as `(_, _) = ..` or `let (..) = ..`. A `let .. else` tests its value and is not a discard.
+- `drop(..)`, unless its argument is a variable, a field, or a tuple of those. `drop(guard)`, `drop(self.field)`, and `drop((left, right))` only end a value early.
 
-The comment goes on the lines directly above the statement or `match` arm, or after it on the same line, and must contain a letter or a digit. One comment covers one discard. A comment after the previous statement, a comment separated by a blank line, a doc comment, and a block comment in front of the statement on the same line do not count.
+The comment is a `//` comment containing a letter or a digit, on the lines directly above the statement or `match` arm, or after it on the same line. One comment covers one discard. Block comments, doc comments, a comment after the previous statement, and a comment separated by a blank line do not count.
 
 `ast.no-test-branch` rejects each of these.
 
-- `cfg!(..)` naming `test`, including inside another macro's arguments.
-- `#[cfg(..)]` naming `test` on a statement, expression, struct field, field value, or parameter.
-- A `#[cfg(..)]` on an item, method, enum variant, or `match` arm that can compile it into production and leave it out of test builds, such as `not(test)`, including one that `macro_rules!` generates.
-- A `#[cfg(..)]` naming `test` in `cfg_if!`.
-- An item declared inside a block for test builds only.
-- A test-gated `match` arm whose pattern does not name a test-only variant.
-- `cfg_attr(test, path = "..")`, which swaps a whole module. `cfg_attr(.., cfg(..))` is judged as the `cfg` it amounts to.
+- `cfg!(..)` naming `test`.
+- `#[cfg(..)]` naming `test` on a statement, expression, struct field, field value, parameter, `extern` block item, or item declared inside a block.
+- `#[cfg(..)]` with `test` inside a `not(..)`, on any item, method, enum variant, or `match` arm, because it swaps in different code for tests.
+- A test-gated `match` arm whose pattern uses `|` or does not name a test-only variant. Write a unit variant with its enum, such as `Sink::Fake`, because a bare name reads as a binding.
+- A `path` or `cfg` inside a `cfg_attr` whose condition names `test`, including `cfg_attr(not(test), path = "..")`, which swaps a whole module. Under any other condition, an added `cfg` is judged as if written directly.
 
-These stay allowed: `#[cfg(test)]` modules, items, methods, enum variants, and the arms for those variants; `cfg(any(test, feature = ".."))` on an item; other `cfg_attr(test, ..)` attributes such as `derive`; and `cfg_attr(not(test), ..)`. An attribute whose predicate holds in every build gates nothing and is not reported.
+These stay allowed: `#[cfg(test)]` modules, items, methods, enum variants, and the arms for those variants; `cfg(any(test, feature = ".."))` on an item; and other `cfg_attr` attributes under `test` or `not(test)`, such as `derive` and `expect`.
 
 These rules cannot see everything.
 
 - A value thrown away in another way: `let _name = f();`, a `match` whose arms are empty, a function of your own that ignores its argument, or `drop` passed as a function (`.map_err(drop)`). A `drop` renamed in another file is missed, and a function of your own named `drop` is mistaken for the standard one.
-- `.ok()` passed to a function as an argument, or followed by `?`.
-- A macro's arguments are checked for discards where they read as Rust expressions or statements. Elsewhere, such as a `macro_rules!` template that uses `$`, only `let _` statements are found. Nothing nested more than 64 groups deep in a macro is searched for discards.
-- A `#[cfg(test)]` on a statement or field written among a macro's arguments is not reported outside `cfg_if!`.
+- `.ok()` outside a discard, such as `record(result.ok());`.
 - Whether the comment gives a good reason.
 - Tests told apart by other means: a Cargo feature that only tests enable, `cfg(debug_assertions)`, an environment variable, or a renamed `cfg!`.
 - An allowed `#[cfg(test)]` item that changes what production code resolves to, such as a `use` that shadows a glob import, or an inherent method that takes priority over a trait method.
