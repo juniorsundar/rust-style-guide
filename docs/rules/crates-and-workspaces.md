@@ -52,13 +52,13 @@ members = ["crates/*"]
 edition = "2024"
 
 [workspace.dependencies]
-serde = "1"
-tokio = "1"
+serde = { version = "1", default-features = false }
+tokio = { version = "1", default-features = false }
 ```
 
 Every non-exempt workspace member **MUST** inherit workspace lints with `[lints] workspace = true` (enforced in [Deterministic guardrails](../guardrails.md)).
 
-Member crates **MUST** set `default-features = false` on runtime dependencies that define a `default` feature and select the exact features they need (enforced in [Deterministic guardrails](../guardrails.md)).
+Every runtime dependency whose `default` feature is not empty **MUST** set `default-features = false`, and each crate selects the exact features it needs (enforced in [Deterministic guardrails](../guardrails.md)). For an inherited dependency, set it in `[workspace.dependencies]`. Cargo does not let a member turn defaults off when the workspace entry leaves them on.
 
 ```toml
 # crates/app-cli/Cargo.toml
@@ -71,9 +71,32 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-serde = { workspace = true, default-features = false, features = ["derive"] }
-tokio = { workspace = true, default-features = false, features = ["rt-multi-thread", "macros"] }
+serde = { workspace = true, features = ["derive"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 ```
+
+## Publish setting
+
+Every crate with a library target, including a proc-macro crate, **MUST** set `publish = false` or `publish = true` (enforced in [Deterministic guardrails](../guardrails.md)). Cargo publishes a crate by default, so an internal library that says nothing would count as public and be allowed to use `dyn Trait`.
+
+```toml
+[package]
+name = "app-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+```
+
+## When to declare `clippy-checks`
+
+The default Clippy pass builds the workspace with every member's features unified, so it can pass while a narrower build is broken. You **SHOULD** declare a [`clippy-checks`](../adoption.md#extra-clippy-passes) entry for each such build that you ship or that users can select.
+
+- A crate must build on its own, without features that other members switch on for a shared dependency.
+- An optional dependency is off by default.
+- Code sits behind an opt-in Cargo feature.
+- The workspace must build with `--no-default-features`.
+
+A `library` crate already gets `--no-default-features` and `--all-features` passes (see [Domain profiles](../profiles.md#library)).
 
 ## Minimum supported Rust version
 
@@ -83,7 +106,7 @@ Set `rust-version` in `[workspace.package]` only when your project deliberately 
 
 Crate layout is only one part of build speed. Apply these practices to keep incremental builds fast as a project grows.
 
-- **MUST** keep Cargo features additive and positively named (`metrics`, `tls`) so enabling any combination compiles cleanly (enforced in [Deterministic guardrails](../guardrails.md), with feature-matrix verification for `library` crates in [Domain profiles](../profiles.md)).
+- **MUST** keep Cargo features additive and positively named (`metrics`, `tls`) so enabling any combination compiles cleanly. Clippy rejects negative names, and `library` crates also get a [feature matrix](../profiles.md#library).
 - **SHOULD** check whether a small helper fits in 20 lines of standard library code before pulling in a new crate and its transitive dependencies.
-- **SHOULD** watch proc-macro and heavy generic monomorphization costs. On cold boundaries like startup wiring or plugin registries, `dyn Trait` often compiles faster than deeply nested generic parameters.
-- **SHOULD** audit licenses, advisories, and duplicate dependency versions in CI with `cargo-deny` when a workspace grows large (see [Adoption](../adoption.md)).
+- **SHOULD** watch proc-macro and heavy generic monomorphization costs. On cold boundaries such as startup wiring, a concrete type or a closed enum avoids deeply nested generic parameters.
+- **SHOULD** audit licenses, advisories, and duplicate dependency versions in CI with `cargo-deny` when a workspace grows large. A crate-local `deny.toml` can also keep a dependency out of one crate (see [Adoption](../adoption.md#dependency-policy-with-denytoml)).

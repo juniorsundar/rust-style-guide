@@ -57,7 +57,7 @@ pub(super) fn check_logic_free_parent(
                 message: "parent module or library root contains executable logic or definitions"
                     .to_owned(),
                 help: Some(
-                    "Keep parent modules limited to attributes, `mod`, `use`/`pub use`, `extern crate`, and doc comments."
+                    "Keep parent modules limited to attributes, `mod name;`, `use`/`pub use`, `extern crate`, and doc comments. Move other items, including inline modules, into a child file."
                         .to_owned(),
                 ),
             });

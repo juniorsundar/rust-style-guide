@@ -20,7 +20,7 @@ pub fn apply_coupon(order: &mut Order, code: Option<&str>) -> Result<(), CouponE
 }
 ```
 
-Function length, cognitive complexity, argument counts, and boolean parameter counts are checked automatically (enforced in [Deterministic guardrails](../guardrails.md)).
+Function length, cognitive complexity, and argument counts are checked automatically, and a `bool` parameter next to any other parameter is rejected (enforced in [Deterministic guardrails](../guardrails.md)).
 
 File size requires human judgment. When a file grows past roughly 400 to 600 lines or starts holding unrelated domain concepts, split it along domain boundaries.
 
@@ -41,6 +41,10 @@ pub fn format_label(name: &str, tags: &[String]) -> String {
     format!("{name} ({})", tags.join(", "))
 }
 ```
+
+You **MUST** clone a reference-counted handle as `Arc::clone(&handle)` or `Rc::clone(&handle)`, so a reader can see that only the handle is copied (enforced in [Deterministic guardrails](../guardrails.md)).
+
+You **SHOULD** write `.to_owned()` to turn a `&str` into a `String`, because it names the operation. Use `.into()` for other target types, such as `PathBuf` or a framework's string type.
 
 Prefer preallocation (`Vec::with_capacity`) and buffer reuse on hot paths. Keep mutable state owned by one struct or task. When you reach for `Arc<Mutex<T>>` across several modules, pause and check whether passing messages or restructuring ownership removes the shared lock.
 
@@ -70,7 +74,7 @@ send_metric(snapshot).await;
 
 You **SHOULD** prefer channels (message passing) over shared locks for coordinating independent threads or tasks.
 
-For crates that define or drive async tasks, network services, or async I/O (blocking-call bans, cancellation safety, bounded async channels, and task lifetime management), opt into the `async` profile in [Domain profiles](../profiles.md).
+A crate with an `async fn` or `async` block in production code **MUST** declare the `async` profile in [Domain profiles](../profiles.md#async-is-required-for-async-code), which covers blocking-call bans, cancellation safety, bounded async channels, and task lifetime management.
 
 ## Unsafe code and FFI
 

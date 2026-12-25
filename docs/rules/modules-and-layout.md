@@ -4,7 +4,7 @@ Back to [README](../../README.md) Â· [Agent contract](../../agent-contract.md) Â
 
 ## Binary and library split
 
-For any non-trivial binary crate, you **SHOULD** put application logic in `src/lib.rs` and keep `src/main.rs` limited to argument parsing, config loading, wiring, and exit status handling.
+For any non-trivial binary crate, you **SHOULD** put application logic in the library target, in modules that `src/lib.rs` declares and re-exports, and keep `src/main.rs` limited to argument parsing, config loading, wiring, and exit status handling.
 
 ```rust
 // src/main.rs
@@ -45,7 +45,7 @@ src/
 
 ## Module file layout
 
-You **MUST** use the `foo.rs` plus `foo/bar.rs` layout and avoid `mod.rs` files under `src/` (enforced in [Deterministic guardrails](../guardrails.md)). Keeping one consistent layout prevents editor tabs and file pickers from filling with identical `mod.rs` names.
+You **MUST** use the `foo.rs` plus `foo/bar.rs` layout and avoid `mod.rs` files, in `tests/` as well as `src/` (enforced in [Deterministic guardrails](../guardrails.md)). Keeping one consistent layout prevents editor tabs and file pickers from filling with identical `mod.rs` names.
 
 ## File cohesion
 
@@ -56,15 +56,15 @@ A concept often includes a main type plus its tightly related helper types and e
 ```rust
 // src/orders.rs
 pub struct Order {
-    id: OrderId,
-    lines: Vec<OrderLine>,
+    pub id: OrderId,
+    pub lines: Vec<OrderLine>,
 }
 
-pub struct OrderId(u64);
+pub struct OrderId(pub u64);
 
 pub struct OrderLine {
-    sku: String,
-    quantity: u32,
+    pub sku: String,
+    pub quantity: u32,
 }
 
 pub enum OrderError {
@@ -77,11 +77,13 @@ Avoid splitting tiny helper types into 15-line sibling files like `order_id.rs` 
 
 Role-named files (`dispatch.rs`, `config.rs`, `metrics.rs`) are fine when a module groups functions or glue around a clear responsibility with no single dominant type.
 
-Grab-bag and ticket-numbered filenames in `src/` are rejected automatically (enforced in [Deterministic guardrails](../guardrails.md)).
+Grab-bag and ticket-numbered file and directory names are rejected automatically, in test trees too (enforced in [Deterministic guardrails](../guardrails.md)).
 
 ## Parent module files
 
-You **MUST** keep `lib.rs` and non-leaf parent modules (`billing.rs`) free of business logic (enforced in [Deterministic guardrails](../guardrails.md)). Limit them to module declarations, imports, re-exports, and module-level attributes (`#![...]`, `#[cfg(...)]`). Single-file crates without submodules and `proc-macro = true` crate roots are exempt.
+You **MUST** keep `lib.rs` and non-leaf parent modules (`billing.rs`) free of business logic (enforced in [Deterministic guardrails](../guardrails.md)). Limit them to `mod name;` declarations, imports, re-exports, and attributes (`#![...]`, `#[cfg(...)]`). A parent cannot hold an inline module, so its unit tests go in their own file behind `#[cfg(test)] mod tests;`.
+
+Binary roots such as `main.rs`, `proc-macro = true` crate roots, and crates whose production targets compile a single file are exempt. A file whose only child modules are test-only is not a parent.
 
 ```rust
 // src/billing.rs
@@ -104,7 +106,7 @@ In application crates, expose cohesive feature modules (`pub mod billing;` or `p
 
 ## Generated code
 
-You **MUST** place generated code (protobuf stubs, parser tables, build-script output) in its own clearly named module (for example `src/proto.rs`) or dedicated crate. Keep hand-written logic in sibling modules so regenerating files never overwrites manual edits. Register checked-in generated files through `generated-paths` metadata (see [Deterministic guardrails](../guardrails.md)).
+You **MUST** place generated code (protobuf stubs, parser tables, build-script output) in its own clearly named module (for example `src/proto.rs`) or dedicated crate. Keep hand-written logic in sibling modules so regenerating files never overwrites manual edits. Register checked-in generated files through `generated-paths` metadata (see [Deterministic guardrails](../guardrails.md#6-generated-code-exemptions)).
 
 ## Conditional compilation (`#[cfg]`)
 

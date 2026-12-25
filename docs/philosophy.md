@@ -34,7 +34,7 @@ Do not restate guarantees that `rustc` already enforces by default. Memory safet
 ### 3. Confidence
 
 7. Constrain pathways with types before writing tests. Model states, modes, and outcomes as closed enums and domain types so invalid transitions cannot compile. Write tests for the residual observable behavior, state transitions, and external boundaries the compiler cannot prove, avoiding tests that merely mirror the implementation.
-8. Earn testability through structure. Separate pure decision logic from I/O and side effects so core behavior is directly testable, without speculative single-implementation mock traits or `#[cfg(test)]` production backdoors.
+8. Earn testability through structure. Separate pure decision logic from I/O and side effects so core behavior is directly testable, without speculative single-implementation mock traits. Where an I/O boundary cannot be tested with plain values, unit tests in the same crate may fake it with a `#[cfg(test)]` variant on a closed internal dispatch enum, which production builds compile out. `#[cfg(test)]` branches inside business logic stay banned.
 9. Verify compiler-blind boundaries and negative cases. Test `unsafe` invariants (with Miri where applicable), error paths, rejection paths, and edge cases. A test suite that only exercises happy paths or silences failures gives false confidence.
 
 ### 4. Cost

@@ -42,7 +42,7 @@ You **SHOULD** use fixed-width integers (`u32`, `u64`, `i64`) or domain newtypes
 
 When raw primitives are required at config, JSON, SQL, or FFI boundaries, include the unit in the field name (`timeout_ms`, `max_size_bytes`).
 
-Plain data transfer objects and config structs with no cross-field invariants can use public fields. Avoid implementing `Deref` on a newtype just to inherit methods from its inner type. Implement explicit methods or `AsRef` when needed.
+Plain data transfer objects and config structs with no cross-field invariants can use public fields. You **SHOULD NOT** implement `Deref` on a newtype to inherit methods from its inner type, because it exposes every inner method without naming any of them. Implement explicit methods or `AsRef` when needed.
 
 ## Full-word naming
 
@@ -78,11 +78,93 @@ pub fn with_timeout(mut self, timeout: Duration) -> Self {
 
 Start with concrete structs and enums. You **SHOULD** introduce a trait only when at least two concrete implementations exist today or when external callers must extend behavior. Speculative single-implementation traits add boilerplate and hide call graphs.
 
-Choose the simplest dispatch mechanism that fits the boundary.
+Choose the dispatch mechanism by who can add implementations.
 
 - Use concrete types inside internal domain modules where polymorphism is unnecessary.
+- When the project owns every implementation, use a closed enum. The variants list them all in one place, and the compiler points at each `match` when one is added.
 - Use generics (`impl Trait` or `<T: Trait>`) on small hot-path helpers or when callers need zero-cost specialization.
-- Use trait objects (`&dyn Trait` or `Box<dyn Trait>`) at plugin boundaries, startup wiring, or heterogeneous collections to keep compile times and binary sizes small.
+- Use trait objects (`&dyn Trait` or `Box<dyn Trait>`) in publishable libraries whose users add their own implementations.
+
+In a binary or a `publish = false` crate, production code **MUST NOT** use `dyn Trait`, apart from `dyn Error`, `dyn Future`, and `dyn Fn*` behind a `type` alias (enforced in [Deterministic guardrails](../guardrails.md#one-sanctioned-way)).
+
+A dispatch arm **MUST** only delegate. Each arm makes one call, and the logic stays with the type.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OrderId(u64);
+
+#[derive(Debug)]
+pub enum NotifyError {
+    Email(std::sync::mpsc::SendError<OrderId>),
+    Webhook(std::sync::mpsc::TrySendError<OrderId>),
+}
+
+#[derive(Debug)]
+pub struct EmailNotifier {
+    pub outbox: std::sync::mpsc::Sender<OrderId>,
+}
+
+#[derive(Debug)]
+pub struct WebhookNotifier {
+    pub queue: std::sync::mpsc::SyncSender<OrderId>,
+}
+
+impl EmailNotifier {
+    fn notify(&self, order: OrderId) -> Result<(), NotifyError> {
+        self.outbox.send(order).map_err(NotifyError::Email)
+    }
+}
+
+impl WebhookNotifier {
+    fn notify(&self, order: OrderId) -> Result<(), NotifyError> {
+        self.queue.try_send(order).map_err(NotifyError::Webhook)
+    }
+}
+
+#[derive(Debug)]
+pub enum Notifier {
+    Email(EmailNotifier),
+    Webhook(WebhookNotifier),
+}
+
+impl Notifier {
+    pub fn notify(&self, order: OrderId) -> Result<(), NotifyError> {
+        match self {
+            Self::Email(email) => email.notify(order),
+            Self::Webhook(webhook) => webhook.notify(order),
+        }
+    }
+}
+```
+
+You **MUST** name every variant when you `match` on an enum instead of using `_` or a catch-all binding, so a new variant is a compile error where it matters (enforced by `clippy::wildcard_enum_match_arm`, see [Deterministic guardrails](../guardrails.md#reasoned-exceptions)).
+
+## Parameters
+
+You **MUST NOT** give a function a `bool` parameter alongside another parameter (enforced in [Deterministic guardrails](../guardrails.md#one-sanctioned-way)). A call such as `export(&report, true)` does not say what `true` means. Use a two-variant enum or an options struct.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Overwrite {
+    Allow,
+    Refuse,
+}
+
+pub fn may_write(target: &std::path::Path, overwrite: Overwrite) -> bool {
+    match overwrite {
+        Overwrite::Allow => true,
+        Overwrite::Refuse => !target.exists(),
+    }
+}
+```
+
+Accept paths as `&Path` when borrowing or `PathBuf` when taking ownership. `impl Into<PathBuf>` parameters are rejected. `impl Into<String>` is allowed.
+
+## Struct construction and identifiers
+
+You **SHOULD** list every field when constructing a struct your project owns, so adding a field is a compile error at each construction site. Reserve `..Default::default()` for option structs from external frameworks, which are designed for it, and for test fixtures.
+
+You **SHOULD** give each identifier its own newtype inside Rust code, so two IDs cannot be swapped. Raw `*_id` fields stay acceptable in wire, serde, and SQL transfer structs. Convert at that boundary.
 
 You **SHOULD** keep synchronization wrappers (`Arc<Mutex<T>>`, `Arc<RwLock<T>>`) internal to a struct. Expose clean methods on a domain handle (`QueueHandle::push(&self, job)`) so callers do not manage locks directly.
 
@@ -95,14 +177,17 @@ pub struct JobQueue {
 
 impl JobQueue {
     pub fn push(&self, job: Job) {
-        self.inner.lock().expect("job queue lock poisoned").push(job);
+        self.inner
+            .lock()
+            .expect("job queue lock poisoned")
+            .push(job);
     }
 }
 ```
 
 ## Banned grab-bag names
 
-You **MUST NOT** use these words as the entire name of a module, file, or type (enforced in [Deterministic guardrails](../guardrails.md)).
+You **MUST NOT** use these words as the entire name of a module, file, directory, or type. File and directory names are checked automatically (see [Deterministic guardrails](../guardrails.md#source-layout)). Types and inline modules are checked in review.
 
 `utils`, `common`, `misc`, `helpers`, `shared`, `data`, `info`, `obj`, `item`, `val`, `temp`, `foo`, and any name containing a ticket or issue number (such as `fix_1423.rs` or `jira_88`).
 

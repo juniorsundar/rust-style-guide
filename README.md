@@ -15,7 +15,7 @@ When design goals conflict, resolve trade-offs in strict priority order.
 
 ## Quickstart with `cargo rsg`
 
-Install `cargo-rsg` from GitHub Releases or from source (see [Adoption](docs/adoption.md)), then initialize and verify a repository.
+Install `cargo-rsg` from GitHub Releases, which carry Linux binaries, or from source (see [Adoption](docs/adoption.md)). Then initialize and verify a repository.
 
 ```bash
 cargo rsg init
@@ -24,7 +24,9 @@ cargo rsg check
 cargo rsg contract
 ```
 
-Use `--profile library` or `--profile async` during `cargo rsg init` to opt crates into Domain Profiles, or `--ratchet` to adopt the guide incrementally in an existing workspace. After upgrading `cargo-rsg` or editing profile metadata in `Cargo.toml`, run `cargo rsg sync` to reconcile managed config files.
+A crate with a library target must set `publish = false` or `publish = true` under `[package]`. `init` does not add it, so set it before the first `check`.
+
+Use `--profile library` or `--profile async` during `cargo rsg init` to opt crates into Domain Profiles, or `--ratchet` to adopt the guide incrementally in an existing workspace. After upgrading `cargo-rsg` or editing profile metadata in `Cargo.toml`, run `cargo rsg sync` to reconcile managed config files. If you are coming from v0.1.0, `sync` adds the new lints, but there are [further steps](docs/adoption.md#6-upgrading-to-v020).
 
 ## Target toolchain
 
@@ -45,7 +47,7 @@ Judgment Rules use two levels.
 - [Philosophy](docs/philosophy.md) defines The Four Cs, twelve principles, admission filter, and design stances.
 - [Deterministic guardrails](docs/guardrails.md) catalogs every compiler, Clippy, rustdoc, rustfmt, and `cargo-rsg` check plus the four-part anti-evasion policy.
 - [Domain profiles](docs/profiles.md) defines the monotonic stacking model, active `library` and `async` profiles, and reserved profile slots.
-- [Adoption](docs/adoption.md) covers `cargo-rsg` installation, subcommands, per-file ownership, `exempt-crates` ratcheting, and CI integration.
+- [Adoption](docs/adoption.md) covers `cargo-rsg` installation, subcommands, configuration keys, per-file ownership, `exempt-crates` ratcheting, upgrading, and CI integration.
 
 ### Universal Core Judgment Rules
 

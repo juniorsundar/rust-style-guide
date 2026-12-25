@@ -398,7 +398,7 @@ pub(crate) fn exempt_workspace_lints_advisory(
     }
 
     Ok(Some(format!(
-        "exempt crate(s) inheriting `[lints] workspace = true` ({}): workspace rustc deny lints still compile-check on these crates; temporarily removing `[lints] workspace = true` is safe because `cargo rsg sync` restores it when un-exempted",
+        "exempt crate(s) inheriting `[lints] workspace = true` ({}): the workspace's rustc `deny` lints still apply to these crates. You can remove the line for now, because `cargo rsg sync` restores it once a crate leaves `exempt-crates`",
         inheriting.join(", ")
     )))
 }

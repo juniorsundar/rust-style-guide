@@ -6,7 +6,9 @@ Back to [README](../../README.md) Â· [Agent contract](../../agent-contract.md) Â
 
 Treat every comment and doc block as code you have to maintain. Each change or bug fix can make nearby prose wrong, and stale prose misleads readers faster than missing prose.
 
-Write clear types, module names, and function names first. Add a comment only when the code cannot express the information on its own.
+Write clear types, module names, and function names first. Add a comment only when the code cannot express the information on its own. A comment explains why, not what. The code already shows what it does; the comment records the reason it cannot show.
+
+Comments are maintained like code. Every merge that changes behaviour updates or deletes the comments that described the old behaviour.
 
 ## Useful comments
 
@@ -66,8 +68,8 @@ Apply the same anti-debt rule to rustdoc comments.
 
 - Add a one-line `//!` crate or module summary only when the crate or module name alone does not explain its role. Skip boilerplate headers on self-explanatory files.
 - In internal crates and applications, document only items whose contract, invariants, or edge cases are not obvious from the signature and typed error enum.
-- For shared or published libraries, opt into the `library` profile (see [Domain profiles](../profiles.md)), keep each summary brief, and put API examples in runnable doctests verified by `cargo test --doc`.
-- Every `unsafe fn` **MUST** carry a `# Safety` section listing the invariants callers must uphold (enforced alongside `broken_intra_doc_links` in [Deterministic guardrails](../guardrails.md)).
+- For shared or published libraries, opt into the `library` profile (see [Domain profiles](../profiles.md)), keep each summary brief, and put API examples in runnable doctests, which `cargo test` runs.
+- Every `unsafe fn` **MUST** carry a `# Safety` section listing the invariants callers must uphold. Clippy's `missing_safety_doc` reports this for public functions only, so check private ones in review.
 
 ```rust
 /// Applies a percentage discount, rounding down to whole cents.

@@ -4,6 +4,17 @@ Back to [README](../README.md) · [Agent contract](../agent-contract.md) · [Phi
 
 This catalog lists every machine-enforced Deterministic Guardrail in the Universal Core. Each check exits non-zero in local runs (`cargo rsg check`) and CI, backed by positive and negative tests. Profile-specific additions are documented in [Domain profiles](profiles.md), and installation and workflow wiring are in [Adoption](adoption.md).
 
+## Which code the rules see
+
+`cargo-rsg` reads every `.rs` file under `src/`, `tests/`, `benches/`, and `examples/` of each non-exempt crate. It also follows `mod` declarations, including `#[path]`, from every library, proc-macro, binary, test, benchmark, and example target, so a file is checked wherever it lives. Build scripts are not checked. Directory names are checked only inside those four directories.
+
+Many rules apply to production code only. Cargo's targets decide which code that is, wherever the file sits.
+
+- A file is production code when a library, proc-macro, or binary target compiles it, even from `tests/` or `examples/`.
+- A file is test code when only test, benchmark, or example targets reach it, or only a `#[cfg(test)]` declaration does.
+- Inside a production file, `#[cfg(test)]` items and `#[test]` functions are test code. A predicate counts as test-only when it cannot be true without `test`, so `cfg(any(test, feature = "x"))` is production code.
+- A file that no target reaches is production code under `src/` and test code under `tests/`, `benches/`, or `examples/`.
+
 ## Two-tier lint semantics
 
 The Universal Core keeps two lint levels in `[workspace.lints]`.
@@ -28,7 +39,7 @@ These lints are configured in `[workspace.lints.rust]` and `[workspace.lints.rus
 | `rustdoc` | `broken_intra_doc_links` | `deny` | Fails on broken rustdoc links |
 | `rustdoc` | `private_intra_doc_links` | `warn` | Flags public docs linking to private items |
 
-Rustdoc is always verified with `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items`.
+Rustdoc is verified with `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items`, leaving out exempt crates.
 
 ## 2. Clippy lints and `clippy.toml`
 
@@ -55,12 +66,17 @@ Rustdoc is always verified with `RUSTDOCFLAGS="-D warnings" cargo doc --workspac
 | `clippy::unreachable` | `deny` | Bans `unreachable!()` with no test exemption (use `panic!` or `assert!` in tests) |
 | `clippy::dbg_macro` | `deny` | Bans leftover `dbg!()` calls |
 | `clippy::get_unwrap` | `deny` | Bans `.get(...).unwrap()` |
-| `clippy::let_underscore_must_use` | `deny` | Bans `let _ = ...` silently discarding `#[must_use]` values and `Result`s |
 | `clippy::unused_result_ok` | `deny` | Bans `.ok()` silently discarding a `Result` |
 | `clippy::string_slice` | `deny` | Bans `&s[a..b]` UTF-8 byte-slicing panics |
 | `clippy::mem_forget` | `deny` | Bans `std::mem::forget` resource leaks |
 | `clippy::unwrap_in_result` | `warn` | Flags `Result::unwrap`/`expect` inside `Result`-returning functions |
 | `clippy::map_err_ignore` | `warn` | Flags `.map_err(\|_\| ...)` dropping underlying error context |
+
+### Discarded values
+
+An unhandled `Result` is a `rustc` `unused_must_use` warning, which fails `cargo rsg check`. `clippy::unused_result_ok` rejects a bare `expr.ok();`. A discarded lock guard is denied by `rustc`'s `let_underscore_lock`, and `clippy::let_underscore_future` flags a discarded future.
+
+`let _ = expr;` on a `Result` is allowed. The [errors Judgment Rules](rules/errors-and-panics.md#discarding-a-result) require a comment saying why in production code. No lint catches `let _ = expr.ok();`, or `let _ignored = expr;` when `expr` is a function call, so catch both in review.
 
 ### Imports, manifests, code shape, concurrency, `unsafe`, and suppression hygiene
 
@@ -75,6 +91,8 @@ Rustdoc is always verified with `RUSTDOCFLAGS="-D warnings" cargo doc --workspac
 | Code shape and allocs | `clippy::large_futures` | `warn` | Flags oversized `Future` state machines (escalated to `deny` in `async`) |
 | Code shape and allocs | `clippy::verbose_file_reads` | `warn` | Prefers `std::fs::read` / `read_to_string` |
 | Code shape and allocs | `clippy::rc_buffer` | `warn` | Avoids `Rc<String>` / `Rc<Vec<T>>` double indirection |
+| Matching and ownership | `clippy::wildcard_enum_match_arm` | `deny` | Bans `_` and catch-all binding arms on enums, so a new variant cannot be silently ignored |
+| Matching and ownership | `clippy::clone_on_ref_ptr` | `deny` | Requires `Arc::clone(&handle)` instead of `handle.clone()` for reference-counted pointers |
 | Concurrency | `clippy::await_holding_lock` | `deny` | Bans holding `std::sync` lock guards across `.await` |
 | Concurrency | `clippy::await_holding_refcell_ref` | `deny` | Bans holding `RefCell` borrows across `.await` |
 | Concurrency | `clippy::mutex_atomic` | `warn` | Prefers atomics over `Mutex<bool>` / `Mutex<usize>` |
@@ -85,6 +103,12 @@ Rustdoc is always verified with `RUSTDOCFLAGS="-D warnings" cargo doc --workspac
 | Suppression and tests | `clippy::allow_attributes_without_reason` | `deny` | Requires `reason = "..."` on every lint suppression |
 | Suppression and tests | `clippy::ignore_without_reason` | `deny` | Requires an explicit reason on any `#[ignore]` attribute |
 
+### Reasoned exceptions
+
+- `clippy::map_err_ignore`. At a user-facing error boundary that hides parser internals on purpose, keep `.map_err(|_| ...)` and put `#[expect(clippy::map_err_ignore, reason = "...")]` on the narrowest item.
+- `clippy::string_slice`. Use `.get(..)`, `.split_at_checked(..)`, `.split_once(..)`, or `.strip_prefix(..)`. None of them panics on an index inside a character. Where a slice is proven safe and reads better, use a reasoned `#[expect]`.
+- `clippy::wildcard_enum_match_arm`. A `match` on another crate's `#[non_exhaustive]` enum needs a wildcard arm to compile. Compare with `==` or `matches!` when you test for a few variants, or add a reasoned `#[expect]`. `Option` and `Result` are not affected.
+
 ### Managed root `clippy.toml` settings
 
 `cargo-rsg` generates and verifies the root `clippy.toml` with these settings.
@@ -94,11 +118,13 @@ Rustdoc is always verified with `RUSTDOCFLAGS="-D warnings" cargo doc --workspac
 - `disallowed-names = ["..", "misc", "temp", "tmp"]`
 - `allow-unwrap-in-tests = true`, `allow-expect-in-tests = true`, `allow-panic-in-tests = true`, `allow-print-in-tests = true`
 
+The `allow-*-in-tests` settings cover `unwrap`, `expect`, `panic!`, and printing in `#[cfg(test)]` modules, `#[test]` functions, and integration test crates. Lints such as `unreachable`, `dbg_macro`, `string_slice`, and `disallowed_methods` still apply to tests.
+
 Placing `allow-print-in-tests = true` in the Universal Core root `clippy.toml` keeps `library`-only crates from needing a crate-local `clippy.toml`. Project-local additive `disallowed-methods` and `disallowed-names` declared in `Cargo.toml` metadata are merged into every generated `clippy.toml`.
 
 ## 3. Formatting (`rustfmt.toml`)
 
-`cargo rsg check` runs `cargo fmt --all --check` against a managed `rustfmt.toml`.
+`cargo rsg check` runs `cargo fmt --all --check` against a managed `rustfmt.toml`. While `exempt-crates` is non-empty, it formats only the non-exempt packages.
 
 - `style_edition` is auto-derived from the repository's Cargo edition (`"2024"` or `"2021"`).
 - `newline_style = "Unix"`
@@ -108,40 +134,125 @@ All other options stay at `rustfmt` Edition defaults (100-column width, 4-space 
 
 ## 4. Custom `cargo-rsg` AST, manifest, and config guardrails
 
-`cargo-rsg` implements all non-Clippy Deterministic Guardrails in pure Rust using `syn`, `toml`/`toml_edit`, and `cargo metadata`.
+`cargo-rsg` implements all non-Clippy Deterministic Guardrails in Rust using `syn`, `toml`/`toml_edit`, and `cargo metadata`. Each diagnostic carries the rule name shown below. Rules that inspect a crate skip exempt crates.
 
-| Guardrail | Rule |
+### Source layout
+
+| Rule | What it rejects |
 | --- | --- |
-| Grab-bag and ticket filenames | Rejects files and directories under `src/` named `utils`, `common`, `misc`, `helpers`, `shared`, `data`, `info`, `obj`, `item`, `val`, `temp`, `foo`, or ticket-numbered stems (for example `fix_1423.rs`). |
-| `mod.rs` ban | Rejects `mod.rs` files under `src/` in favor of Rust 2018+ sibling module files (`foo.rs` and `foo/`). |
-| Logic-free parent modules | `lib.rs` and any module declaring child `mod` items may contain only attributes, `mod`, `use`/`pub use`, `extern crate`, and doc comments. Exempts `proc-macro = true` crate roots and single-file crates without submodules. |
-| Single integration test target | Fails when a crate defines two or more top-level Cargo integration test targets (`tests/*.rs`). Place suites under `tests/integration/main.rs`. |
-| `default-features = false` | Requires `default-features = false` on runtime `[dependencies]` that actually define a `default` feature in resolved Cargo metadata. Exempts `[dev-dependencies]`, crates without a `default` feature, and explicit `allow-default-features` metadata entries. |
-| Workspace dependency depth | Fails when the longest directed dependency path among workspace members exceeds 3 hops (3 edges or 4 crates). |
-| Unapproved `#[ignore]` | Bans `#[ignore]` in default test targets unless the test is gated behind an opt-in Cargo feature or listed in `allow-ignored-tests` metadata. |
-| Anti-evasion suppression rules | Rejects crate-root `#![allow(...)]` / `#![expect(...)]` weakening style-guide lints (outside generated code) and rejects lint-group suppressions (`warnings`, `clippy::all`, `clippy::pedantic`, `clippy::restriction`). |
-| Workspace lint inheritance | Verifies every non-exempt workspace member declares `[lints] workspace = true`. |
-| Profile and config integrity | Verifies exact `cargo-rsg` version-pin parity with `Cargo.toml` and any reusable workflow caller tag, pinned stable toolchain `>=` baseline (rejecting floating `"stable"`/`"nightly"`), managed root config integrity, and exact parity between `[package.metadata.rust-style-guide] profiles`, crate-root `rsg:profile-begin`/`end` blocks, and merged crate-local `clippy.toml` files. |
+| `source.grab-bag-name` | Files and directories named `utils`, `common`, `misc`, `helpers`, `shared`, `data`, `info`, `obj`, `item`, `val`, `temp`, or `foo`. |
+| `source.ticket-numbered-name` | Ticket-numbered names such as `fix_1423.rs`, `issue-12`, or `1423.rs`. |
+| `source.mod-rs` | `mod.rs` files, including under `tests/`. Use `foo.rs` with a `foo/` directory. |
+| `ast.logic-free-parent` | Business logic in a parent module or library root. |
+| `ast.parse-error` | A source file that `syn` cannot parse. |
+
+`ast.logic-free-parent` applies to production code in two places. One is any file that declares a child module in another file, unless that declaration is `#[cfg(test)]`. The other is a library root in a crate whose production targets compile more than one file. Such a file may hold only attributes, `mod name;` declarations, `use` and `pub use`, `extern crate`, doc comments, and `include!` of `OUT_DIR` output. Inline modules, type aliases, and macro definitions are rejected too, so give the file's tests their own file with `#[cfg(test)] mod tests;`. Binary roots and proc-macro roots are exempt. A child file that marks itself test-only with `#![cfg(test)]` still makes its parent a parent, so put the attribute on the `mod` declaration.
+
+### Manifests
+
+| Rule | What it rejects |
+| --- | --- |
+| `manifest.explicit-publish` | A crate with a library target (including proc-macro) that does not set `publish`. Set `publish = false` or `publish = true`; a registry list and `publish.workspace = true` also count. |
+| `manifest.default-features-enabled` | A runtime dependency that keeps default features on when its `default` feature is not empty. Dev-dependencies, build-dependencies, and names listed in `allow-default-features` are exempt. |
+| `manifest.multiple-integration-tests` | Two or more integration test targets in one crate. Use `tests/integration/main.rs`. |
+| `manifest.workspace-dependency-depth` | A chain of runtime dependencies between workspace members longer than 3 hops (3 edges, 4 crates). |
+
+A dependency inherited from `[workspace.dependencies]` is reported once, at the root `Cargo.toml`, with the affected crates. Set `default-features = false` there, because Cargo does not let a member turn defaults off when the workspace entry leaves them on.
+
+### Suppressions and ignored tests
+
+| Rule | What it rejects |
+| --- | --- |
+| `ast.crate-root-suppression` | Any `#![allow(...)]` or `#![expect(...)]` at a crate root, apart from the [test-root exception for `disallowed_methods`](profiles.md#blocking-calls-in-tests). |
+| `ast.lint-group-suppression` | Suppressing `warnings`, `clippy::all`, `clippy::pedantic`, or `clippy::restriction` anywhere, tests included. |
+| `ast.unapproved-ignore` | A test with `#[ignore]` that is neither feature-gated nor listed in `allow-ignored-tests`. |
+
+Suppressions and `ignore` are found inside `cfg_attr` too, including nested `cfg_attr` and raw identifiers such as `r#allow`.
+
+An ignored test passes when a `#[cfg(...)]` naming a Cargo feature covers the test or an enclosing module in the same file. It also passes when `allow-ignored-tests` lists it by function name (`name`). The entry may add the inline modules that contain the test (`tests::name`), the package name (`my-crate::name`), or both. A conditional ignore such as `#[cfg_attr(not(feature = "slow"), ignore = "slow")]` needs no entry, provided Cargo features alone decide it and some choice of features runs the test. All conditional ignores on one test are judged together. Platform conditions need an entry. So does a condition too large to decide, such as one that names more than 64 features.
+
+### One sanctioned way
+
+These four rules apply to production code.
+
+| Rule | What it rejects | Use instead |
+| --- | --- | --- |
+| `ast.no-dyn-trait` | `dyn Trait` in a crate with `publish = false` or no library target | A closed enum |
+| `ast.no-string-error` | `Result<_, String>` anywhere in a return type | A typed error enum |
+| `ast.no-bool-param` | A `bool` or `&bool` parameter on a function with two or more parameters, not counting `self` | A two-variant enum or an options struct |
+| `ast.no-impl-into-path` | `impl Into<PathBuf>` parameters, and generic parameters bounded by `Into<PathBuf>` | `&Path` or `PathBuf` |
+
+The last three rules skip `impl Trait for Type` blocks, because the trait fixes those signatures. They still apply to the trait's own declaration. `impl Into<String>` and `impl AsRef<Path>` are allowed.
+
+`ast.no-dyn-trait` allows three things without configuration.
+
+- `dyn Error`, with or without `Send`, `Sync`, or lifetime bounds.
+- `dyn Future`, with the same bounds.
+- `dyn Fn`, `dyn FnMut`, and `dyn FnOnce` inside a named `type` alias, or an associated type.
+
+A publishable library (`publish = true` or a registry list) may use `dyn`, because its users can add implementations. For anything else, such as a trait object that an external API demands, list the file or directory, relative to the workspace root, in `allow-dyn-trait` with a reason. Every `cargo rsg check` run prints these entries.
+
+```toml
+[workspace.metadata.rust-style-guide]
+allow-dyn-trait = [
+  { path = "crates/app/src/logging.rs", reason = "log::set_boxed_logger takes Box<dyn Log>" },
+]
+```
+
+### Domain Profiles
+
+| Rule | What it rejects |
+| --- | --- |
+| `profile.async-required` | Production code with an `async fn` or `async` block in a crate without the `async` profile. See [Domain profiles](profiles.md#async-is-required-for-async-code). |
+| `profile.block-missing`, `profile.block-drift`, `profile.block-stale` | A crate-root `rsg:profile` block that is absent, edited, or left over. |
+| `profile.clippy-missing`, `profile.clippy-drift`, `profile.clippy-stale` | A crate-local `clippy.toml` for `async` that is absent, edited, or left over. |
+
+### Config integrity
+
+| Rule | What it rejects |
+| --- | --- |
+| `config.version-missing`, `config.version-mismatch` | A missing version pin, or one that differs from the installed `cargo-rsg`. |
+| `config.workflow-tag-mismatch` | A reusable workflow tag that differs from the installed version. |
+| `config.toolchain-missing`, `-invalid`, `-floating-channel`, `-below-baseline`, `-missing-component` | A `rust-toolchain.toml` that is absent, unreadable, floating (`stable`, `nightly`), older than the baseline, or missing `rustfmt` or `clippy`. |
+| `config.workspace-lints-drift` | A managed lint that is missing or changed. Extra lints are allowed. |
+| `config.member-lints-not-inherited` | A non-exempt member without `[lints] workspace = true`. |
+| `config.rustfmt-missing`, `config.rustfmt-drift`, `config.clippy-missing`, `config.clippy-drift` | A managed `rustfmt.toml` or root `clippy.toml` that is absent, or that lost or changed a managed setting. |
+| `config.clippy-check-unknown-package`, `config.clippy-check-contradictory-features` | An invalid [`clippy-checks`](adoption.md#extra-clippy-passes) entry. |
+| `config.allow-dyn-trait-invalid` | An `allow-dyn-trait` entry with an empty reason, or a path that is absolute, contains `..`, or is the workspace root. |
+
+Failures from Cargo and the optional tools are reported as `pipeline.fmt`, `pipeline.clippy`, `pipeline.clippy-checks`, `pipeline.feature-matrix`, `pipeline.doc`, `pipeline.test`, `pipeline.cargo-deny`, and `pipeline.cargo-semver-checks`.
+
+### Dependency policy (`--ci` only)
+
+`cargo rsg check --ci` runs `cargo-deny` for a `deny.toml` at the workspace root, and for one in any other non-exempt member directory. A member's file is run against that member alone, for the `[advisories]`, `[bans]`, `[licenses]`, and `[sources]` tables it declares. `pipeline.cargo-deny` is reported when a check fails, when `cargo-deny` is not installed, or when a member's file is invalid TOML or declares none of those tables. See [Adoption](adoption.md#dependency-policy-with-denytoml).
+
+### Limits of the syntax checks
+
+The `ast` rules read one file's syntax at a time and have no type information.
+
+- Code inside macro invocations and `macro_rules!` bodies is not seen, and a `mod` declared by a macro is not followed.
+- `use` and `type` aliases are followed only within the file that declares them. A type renamed in another file, or brought in by a glob import, is not recognised.
+- Folder names in custom source paths outside the four standard directories are not checked.
 
 ## 5. Four-part anti-evasion policy
 
 Four controls prevent hurried edits from silently weakening guardrails.
 
 1. Require reasoned `#[expect]` attributes everywhere, with stale-expect denial. `clippy::allow_attributes`, `clippy::allow_attributes_without_reason`, and `rust::unfulfilled_lint_expectations` are all `deny`. Every suppression must use `#[expect(lint_name, reason = "...")]` and fails once it is no longer needed.
-2. Ban blanket and crate-root escapes. `cargo-rsg` rejects crate-root `#![allow(...)]` and `#![expect(...)]` attributes that weaken style-guide lints (outside generated code) and rejects lint-group suppressions (`warnings`, `clippy::all`, `clippy::pedantic`, `clippy::restriction`).
+2. Ban blanket and crate-root escapes. `cargo-rsg` rejects every crate-root `#![allow(...)]` and `#![expect(...)]` outside generated code, apart from the [test-root exception for `disallowed_methods`](profiles.md#blocking-calls-in-tests), and rejects lint-group suppressions (`warnings`, `clippy::all`, `clippy::pedantic`, `clippy::restriction`).
 3. Keep escape hatches local via `deny` instead of `forbid`. Legitimate local exceptions (isolated `unsafe` FFI wrappers, clamped casts, or blocking-pool calls) stay scoped to the smallest possible item or expression with an explicit reason.
-4. Print a deterministic Production-vs.-Test suppression audit. Every `cargo rsg check` run lists all active `#[expect]` and `#[allow]` attributes (with their `reason` strings) grouped into Production and Test, alongside any active `exempt-crates` entries.
+4. Print a deterministic Production-vs.-Test suppression audit. Every `cargo rsg check` run lists all `#[expect]` and `#[allow]` attributes with their `reason` strings, grouped into Production and Test, along with the `exempt-crates` and `allow-dyn-trait` entries. Suppressions in exempt crates are listed and counted separately.
 
 ## 6. Generated-code exemptions
 
-Generated source files are exempt from style and suppression checks only when included from `OUT_DIR` (standard `build.rs` codegen) or listed in `[workspace.metadata.rust-style-guide] generated-paths` (or `[package.metadata.rust-style-guide] generated-paths` in single-crate repos). Inline magic comments such as `// @generated` are never trusted as an exemption mechanism because they can be fabricated to bypass checks.
+Generated source files are exempt from style and suppression checks only when included from `OUT_DIR` (standard `build.rs` codegen) or listed in `[workspace.metadata.rust-style-guide] generated-paths` (or `[package.metadata.rust-style-guide] generated-paths` in single-crate repos). A file counts as `OUT_DIR` output when every item in it is an `include!` of an `OUT_DIR` path. Modules declared by a generated file are still checked. Inline magic comments such as `// @generated` are never trusted as an exemption mechanism because they can be fabricated to bypass checks.
 
 ## 7. Informational signals and explicit exclusions
 
 ### Non-failing informational signals
 
 - `--diff-base <ref>` reports which workspace crates changed relative to a git ref.
-- Large-file hints flag oversized source files for human review without imposing a hard line ceiling.
+- A large-file hint flags a production file with more than 500 lines, not counting `#[cfg(test)]` items. Test files and exempt crates get no hint, and there is no hard line ceiling.
 
 ### Universal Core exclusions
 
@@ -149,4 +260,6 @@ Generated source files are exempt from style and suppression checks only when in
 - `clippy::indexing_slicing` is excluded from the Universal Core to avoid noisy false positives on idiomatic slice indexing. It is reserved for future high-assurance profiles.
 - A Core-level `std::sync::mpsc::channel` ban is excluded because `disallowed-methods` fires inside `#[cfg(test)]` and mechanical `sync_channel(N)` replacement risks deadlocks in synchronous graphs. It is enforced in the `async` Domain Profile where it is both unbounded and executor-blocking.
 - Hard file-LOC caps, diff blast-radius hard fails, and per-crate suppression budgets are excluded because numeric ceilings encourage gaming the threshold instead of fixing the design.
-- `[workspace.lints.cargo]` (`cargo::unused_dependencies`, `cargo::missing_lints_inheritance`) still requires nightly `-Zcargo-lints` on Cargo `1.100.1`. Workspace lint inheritance is enforced directly by `cargo-rsg`. Hard unused-dependency gating waits for stable Cargo support, with `cargo-machete` available as an optional CI advisory.
+- `clippy::let_underscore_must_use` is excluded because Clippy's own help for `unused_result_ok` recommends `let _ =`, which that lint would reject. See [Discarded values](#discarded-values).
+- `..Default::default()`, raw `*_id` fields, `Deref` on newtypes, and `"x".into()` stay [Judgment Rules](rules/naming-and-types.md), because a syntax check without type information would report too many false positives.
+- The baseline sets nothing under `[workspace.lints.cargo]`. `cargo-rsg` checks workspace lint inheritance itself, and unused dependencies are not gated. `cargo-machete` is available as an optional CI advisory.

@@ -16,7 +16,7 @@ pub struct ContractOptions {
     pub package: Option<String>,
     /// Explicit repeatable profile overrides (`--profile <p>`).
     pub profiles: Vec<String>,
-    /// Render Universal Core plus all active profiles (`--all`).
+    /// Render Universal Core plus every profile, used or not (`--all`).
     pub all: bool,
 }
 

@@ -512,7 +512,7 @@ fn check_workspace_dependency_depth(
                     names.join(" -> ")
                 ),
                 help: Some(
-                    "flatten workspace crate layers so directed internal dependency chains stay at most 3 hops"
+                    "remove a layer so that no chain of workspace dependencies is longer than 3 hops"
                         .to_owned(),
                 ),
             });
