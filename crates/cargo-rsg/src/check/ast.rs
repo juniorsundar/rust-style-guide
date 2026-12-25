@@ -594,25 +594,35 @@ fn parse_suppression_meta(
     line: usize,
     cfg_test_gated: bool,
 ) -> Option<ParsedSuppression> {
+    let Meta::List(list) = &attr.meta else {
+        return None;
+    };
+    parse_suppression_tokens(list.tokens.clone(), kind, line, cfg_test_gated)
+}
+
+fn parse_suppression_tokens(
+    tokens: TokenStream,
+    kind: SuppressionKind,
+    line: usize,
+    cfg_test_gated: bool,
+) -> Option<ParsedSuppression> {
     let mut lints = Vec::new();
     let mut reason = None;
 
-    if attr
-        .parse_nested_meta(|meta| {
-            if meta.path.is_ident("reason") {
-                if let Ok(value) = meta.value()
-                    && let Ok(Lit::Str(lit_str)) = value.parse::<Lit>()
-                {
-                    reason = Some(lit_str.value());
-                }
-            } else {
-                lints.push(path_to_string(&meta.path));
+    let parser = syn::meta::parser(|meta| {
+        if meta.path.is_ident("reason") {
+            if let Ok(value) = meta.value()
+                && let Ok(Lit::Str(lit_str)) = value.parse::<Lit>()
+            {
+                reason = Some(lit_str.value());
             }
-            Ok(())
-        })
-        .is_err()
-        && lints.is_empty()
-    {
+        } else {
+            lints.push(path_to_string(&meta.path));
+        }
+        Ok(())
+    });
+
+    if syn::parse::Parser::parse2(parser, tokens).is_err() && lints.is_empty() {
         return None;
     }
 
@@ -638,58 +648,41 @@ fn parse_cfg_attr_suppressions(
     let Meta::List(list) = &attr.meta else {
         return;
     };
-    let mut is_first = true;
-    let test_gated = cfg_test_gated || predicate_requires_test(&list.tokens);
+    parse_cfg_attr_tokens(&list.tokens, line, cfg_test_gated, out);
+}
 
-    let parsed_ok = list
-        .parse_nested_meta(|meta| {
-            if is_first {
-                is_first = false;
-                while !meta.input.is_empty() && !meta.input.peek(syn::Token![,]) {
-                    meta.input.parse::<TokenTree>()?;
-                }
-                return Ok(());
+fn parse_cfg_attr_tokens(
+    tokens: &TokenStream,
+    line: usize,
+    cfg_test_gated: bool,
+    out: &mut Vec<ParsedSuppression>,
+) {
+    let test_gated = cfg_test_gated || predicate_requires_test(tokens);
+
+    for attr_tokens in split_at_commas(tokens.clone()).into_iter().skip(1) {
+        let mut iter = attr_tokens.into_iter();
+        let (Some(TokenTree::Ident(name)), Some(TokenTree::Group(args)), None) =
+            (iter.next(), iter.next(), iter.next())
+        else {
+            continue;
+        };
+
+        if name == "allow" {
+            if let Some(sup) =
+                parse_suppression_tokens(args.stream(), SuppressionKind::Allow, line, test_gated)
+            {
+                out.push(sup);
             }
-
-            let kind = if meta.path.is_ident("allow") {
-                Some(SuppressionKind::Allow)
-            } else if meta.path.is_ident("expect") {
-                Some(SuppressionKind::Expect)
-            } else {
-                None
-            };
-
-            if let Some(kind) = kind {
-                let mut lints = Vec::new();
-                let mut reason = None;
-                let inner_ok = meta
-                    .parse_nested_meta(|inner| {
-                        if inner.path.is_ident("reason") {
-                            if let Ok(value) = inner.value()
-                                && let Ok(Lit::Str(lit_str)) = value.parse::<Lit>()
-                            {
-                                reason = Some(lit_str.value());
-                            }
-                        } else {
-                            lints.push(path_to_string(&inner.path));
-                        }
-                        Ok(())
-                    })
-                    .is_ok();
-                if (inner_ok || !lints.is_empty()) && !lints.is_empty() {
-                    out.push(ParsedSuppression {
-                        kind,
-                        lints,
-                        reason,
-                        line,
-                        cfg_test_gated: test_gated,
-                    });
-                }
+        } else if name == "expect" {
+            if let Some(sup) =
+                parse_suppression_tokens(args.stream(), SuppressionKind::Expect, line, test_gated)
+            {
+                out.push(sup);
             }
-            Ok(())
-        })
-        .is_ok();
-    let _ = parsed_ok;
+        } else if name == "cfg_attr" {
+            parse_cfg_attr_tokens(&args.stream(), line, test_gated, out);
+        }
+    }
 }
 
 /// Evaluate a `cfg` predicate with `test` disabled; `None` means it depends on other configuration.
