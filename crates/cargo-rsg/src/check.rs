@@ -10,6 +10,7 @@ mod modules;
 mod pipeline;
 mod profiles;
 mod source;
+mod summary;
 mod types;
 
 pub use engine::run_check;

@@ -285,6 +285,9 @@ fn partially_exempt_workspace_scopes_stages_2_to_4_with_no_deps_and_runs_all_sta
     );
     let (ok, r) = run_check_json(dir.path(), &[]);
     assert!(!ok && has_diagnostic_rule(&r, "pipeline.test"));
+    let report = r.to_string();
+    assert!(report.contains("test tests::f ... FAILED"), "{report}");
+    assert!(report.contains("left: 1"), "{report}");
 
     // Zero-exempt workspace passes full workspace checks and omits empty exempt JSON fields.
     write_file(

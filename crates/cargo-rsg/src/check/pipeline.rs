@@ -7,6 +7,7 @@ use std::process::Command;
 
 use crate::baselines::{Profile, profile_baseline};
 use crate::check::deny::run_deny_checks;
+use crate::check::summary::summarize_output;
 use crate::check::types::{
     CheckError, CheckOptions, Diagnostic, Severity, StageResult, StageStatus,
 };
@@ -555,19 +556,6 @@ pub(super) fn run_tool<S: AsRef<std::ffi::OsStr>>(
     } else {
         ToolOutcome::Failed(summarize_output(&output.stdout, &output.stderr))
     }
-}
-
-fn summarize_output(stdout: &[u8], stderr: &[u8]) -> String {
-    let stderr_text = String::from_utf8_lossy(stderr).trim().to_owned();
-    let stdout_text = String::from_utf8_lossy(stdout).trim().to_owned();
-    let combined = match (stdout_text.is_empty(), stderr_text.is_empty()) {
-        (true, true) => "command exited with non-zero status".to_owned(),
-        (false, true) => stdout_text,
-        (true, false) => stderr_text,
-        (false, false) => format!("{stderr_text}\n{stdout_text}"),
-    };
-    let lines: Vec<&str> = combined.lines().take(20).collect();
-    lines.join("\n")
 }
 
 pub(super) fn stage_diagnostic(rule: &str, message: String, help: &str) -> Diagnostic {

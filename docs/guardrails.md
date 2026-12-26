@@ -261,7 +261,7 @@ The rules do not catch the following.
 | `config.clippy-check-unknown-package`, `config.clippy-check-contradictory-features` | An invalid [`clippy-checks`](adoption.md#extra-clippy-passes) entry. |
 | `config.allow-dyn-trait-invalid` | An `allow-dyn-trait` entry with an empty reason, or a path that is absolute, contains `..`, or is the workspace root. |
 
-Failures from Cargo and the optional tools are reported as `pipeline.fmt`, `pipeline.clippy`, `pipeline.clippy-checks`, `pipeline.feature-matrix`, `pipeline.doc`, `pipeline.test`, `pipeline.cargo-deny`, and `pipeline.cargo-semver-checks`.
+Failures from Cargo and the optional tools are reported as `pipeline.fmt`, `pipeline.clippy`, `pipeline.clippy-checks`, `pipeline.feature-matrix`, `pipeline.doc`, `pipeline.test`, `pipeline.cargo-deny`, and `pipeline.cargo-semver-checks`. The message leaves out progress lines and passed tests, and stops after 100 lines.
 
 ### Dependency policy (`--ci` only)
 
