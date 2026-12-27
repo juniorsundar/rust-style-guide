@@ -30,8 +30,9 @@ You **MUST NOT** add a crate for folder organization, for speculative future reu
 When a workspace has multiple crates, you **SHOULD** keep workspace-member dependency depth to 2 hops by default and **MUST** stay within 3 hops at most (enforced in [Deterministic guardrails](../guardrails.md)). Count edges between workspace crates only, ignoring external dependencies.
 
 ```text
-app-cli --> app-core                 (depth 2, preferred)
-app-web --> app-models --> app-core  (depth 3, upper limit)
+app-cli --> app-core                              (1 hop)
+app-web --> app-models --> app-core               (2 hops, the default limit)
+app-web --> app-api --> app-models --> app-core   (3 hops, the upper limit)
 ```
 
 Put stable, low-churn code at the leaves (wire formats, parsers, low-level protocol code). Keep fast-changing product logic and volatile domain workflows near the top. Avoid moving rapidly changing domain types into a leaf crate, because every field change forces edits and rebuilds across every consumer crate.
