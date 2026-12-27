@@ -34,7 +34,7 @@ Use `library` for shared internal libraries and published crates.
 
 #### Library guardrails
 
-- Crate-root `deny` lints apply to the `lib` target root (`src/lib.rs`) only in mixed `lib`+`bin` packages (`missing_docs`, `missing_debug_implementations`, `unreachable_pub`, `clippy::print_stdout`, `clippy::print_stderr`, and `clippy::exit`).
+- Crate-root `deny` lints apply to the `lib` target root (`src/lib.rs`) of every `library` crate (`missing_docs`, `missing_debug_implementations`, `unreachable_pub`, `clippy::print_stdout`, `clippy::print_stderr`, and `clippy::exit`). In a mixed `lib`+`bin` package they do not apply to the `bin` root.
 - No crate-local `clippy.toml` is required because `allow-print-in-tests = true` is already set in the Universal Core root `clippy.toml`.
 - When a `library` crate has a non-empty `[features]` table, `cargo rsg check` runs `cargo clippy -p <crate> -- -D warnings` once with `--no-default-features` and once with `--all-features`. These passes cover only the library and binary targets, and `--quick` skips them.
 - Under `cargo rsg check --ci`, `cargo-semver-checks` is optional. If it is installed, it runs for each non-exempt, publishable `library` crate, and a reported problem fails the check. If it is not installed, the check still passes and prints the advisory note `cargo-semver-checks is not installed, so SemVer compatibility was not checked for: <crates>`. A crate with `publish = false`, set directly or inherited from the workspace, is not publishable.
