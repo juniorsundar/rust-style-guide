@@ -137,7 +137,7 @@ impl Notifier {
 }
 ```
 
-You **MUST** name every variant when you `match` on an enum. `_` and catch-all bindings are rejected, so a new variant is a compile error where it matters (enforced by `clippy::wildcard_enum_match_arm`, see [Deterministic guardrails](../guardrails.md#reasoned-exceptions)).
+You **MUST** name every variant when you `match` on an enum. `_` and catch-all bindings are rejected, so adding a variant is a compile error in every `match` that has to handle it (enforced by `clippy::wildcard_enum_match_arm`, see [Deterministic guardrails](../guardrails.md#reasoned-exceptions)).
 
 ## Parameters
 

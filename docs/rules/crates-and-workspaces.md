@@ -105,7 +105,7 @@ Set `rust-version` in `[workspace.package]` only when your project maintains and
 
 ## Dependencies and compile speed
 
-Crate layout is only one part of build speed. Apply these practices to keep incremental builds fast as a project grows.
+These practices also keep incremental builds fast as a project grows.
 
 - **MUST** keep Cargo features additive and positively named (`metrics`, `tls`) so any combination compiles. Clippy rejects negative names, and `library` crates also get a [feature matrix](../profiles.md#library).
 - **SHOULD** check whether a small helper fits in 20 lines of standard library code before pulling in a new crate and its transitive dependencies.

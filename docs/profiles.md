@@ -6,7 +6,7 @@ A Domain Profile is a small set of extra rules that a crate opts into. It adds o
 
 ## Monotonic stacking model
 
-Domain Profiles are monotonic and stackable.
+A crate can use several profiles at once. These rules decide how they combine.
 
 - A profile only adds or tightens rules. It cannot relax a Universal Core guardrail.
 - Stacking multiple profiles on one crate (for example `profiles = ["library", "async"]`) is the conflict-free set union of their rules, where `deny` wins over `warn`.
@@ -126,7 +126,7 @@ Two profile names are reserved and cannot be selected in `Cargo.toml`.
 - `no-std` is for embedded, kernel, and allocation-restricted targets where `std` is unavailable.
 - `high-assurance` is for safety- or finance-critical systems requiring zero-post-init heap allocation, total recursion bans, `usize` bans, per-function assertion-density quotas, or `clippy::indexing_slicing`.
 
-### Profile admission bar
+### Profile admission criteria
 
 Promoting a reserved slot, or adding a new Domain Profile, requires meeting four criteria.
 
