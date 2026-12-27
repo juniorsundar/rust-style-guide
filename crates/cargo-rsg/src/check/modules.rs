@@ -392,10 +392,17 @@ pub(crate) fn target_root_kind_for_file(member: &MemberCrate, abs_path: &Path) -
                     "proc-macro" => return TargetRootKind::ProcMacro,
                     "lib" | "rlib" | "dylib" | "cdylib" | "staticlib" => kind = TargetRootKind::Lib,
                     "bin" if kind != TargetRootKind::Lib => kind = TargetRootKind::Bin,
-                    "test" | "bench" | "example"
-                        if matches!(kind, TargetRootKind::None | TargetRootKind::Other) =>
+                    "test" if matches!(kind, TargetRootKind::None | TargetRootKind::Other) => {
+                        kind = TargetRootKind::Test;
+                    }
+                    // Wins over `test`, because `cfg(test)` is not set for an example.
+                    "bench" | "example"
+                        if matches!(
+                            kind,
+                            TargetRootKind::None | TargetRootKind::Other | TargetRootKind::Test
+                        ) =>
                     {
-                        kind = TargetRootKind::TestBenchExample;
+                        kind = TargetRootKind::BenchExample;
                     }
                     _ => {}
                 }

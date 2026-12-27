@@ -80,6 +80,7 @@ Clippy has no test exemption for `disallowed_methods`, so these bans also apply 
 
 ```rust
 // tests/integration/main.rs
+#![cfg(test)]
 #![expect(
     clippy::disallowed_methods,
     reason = "tests read fixtures with blocking filesystem calls"

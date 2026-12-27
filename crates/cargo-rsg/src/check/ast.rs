@@ -10,6 +10,7 @@ mod signatures;
 mod structure;
 mod suppressions;
 mod test_branch;
+mod test_root;
 mod visitor;
 
 pub(crate) use cfg::{TestGating, attrs_have_cfg_test, path_is_ident, visit_cfg_attr_items};

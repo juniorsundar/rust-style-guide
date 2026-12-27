@@ -37,8 +37,10 @@ pub(crate) enum TargetRootKind {
     ProcMacro,
     /// Binary target root (`bin`).
     Bin,
-    /// Integration test, benchmark, or example target root (`test`, `bench`, `example`).
-    TestBenchExample,
+    /// Integration test target root (`test`).
+    Test,
+    /// Benchmark or example target root (`bench`, `example`).
+    BenchExample,
     /// Other target root (e.g. `custom-build`).
     Other,
 }

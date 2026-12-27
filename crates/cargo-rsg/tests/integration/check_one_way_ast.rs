@@ -174,7 +174,7 @@ pub mod shadow_core { pub mod core { pub mod future { pub trait Future {} } } pu
     write_file(
         root,
         "crates/internal-lib/tests/integration/main.rs",
-        "trait TestSvc {}\n#[test]\nfn test_tree_allows_dyn() { let _: Option<&dyn TestSvc> = None; }\n",
+        "#![cfg(test)]\ntrait TestSvc {}\n#[test]\nfn test_tree_allows_dyn() { let _: Option<&dyn TestSvc> = None; }\n",
     );
 }
 
@@ -431,7 +431,7 @@ pub fn io_ok() -> std::io::Result<String> { Ok(String::new()) }
     write_file(
         tmp.path(),
         "tests/integration/main.rs",
-        "fn helper() -> Result<(), String> { Ok(()) }\n#[test]\nfn it_works() { assert!(helper().is_ok()); }\n",
+        "#![cfg(test)]\nfn helper() -> Result<(), String> { Ok(()) }\n#[test]\nfn it_works() { assert!(helper().is_ok()); }\n",
     );
 
     let (passed, json) = check_json(tmp.path(), &["--quick", "--fail-fast"]);
@@ -496,7 +496,7 @@ mod tests {
     write_file(
         tmp.path(),
         "tests/integration/main.rs",
-        "fn helper(_x: u32, _flag: bool) {}\n#[test]\nfn it_works() { helper(1, true); }\n",
+        "#![cfg(test)]\nfn helper(_x: u32, _flag: bool) {}\n#[test]\nfn it_works() { helper(1, true); }\n",
     );
     for target in ["benches/run.rs", "examples/demo.rs"] {
         write_file(
@@ -573,7 +573,7 @@ pub trait LoadsString<P: Into<String>> { fn load(&self, p: P); }
     write_file(
         tmp.path(),
         "tests/integration/main.rs",
-        "use std::path::PathBuf;\nfn helper(_p: impl Into<PathBuf>) {}\n#[test]\nfn it_works() { helper(\"x\"); }\n",
+        "#![cfg(test)]\nuse std::path::PathBuf;\nfn helper(_p: impl Into<PathBuf>) {}\n#[test]\nfn it_works() { helper(\"x\"); }\n",
     );
 
     let (passed, json) = check_json(tmp.path(), &["--quick", "--fail-fast"]);

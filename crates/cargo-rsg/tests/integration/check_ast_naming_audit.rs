@@ -336,7 +336,7 @@ fn logic_free_parent_exempts_test_bench_example_trees_but_rejects_prod_src() {
     write_file(
         tmp.path(),
         "tests/integration/main.rs",
-        "mod harness;\n\n#[test]\nfn runs_with_helper() {\n    assert_eq!(harness::expected(), parent_scope_demo::answer());\n}\n",
+        "#![cfg(test)]\nmod harness;\n\n#[test]\nfn runs_with_helper() {\n    assert_eq!(harness::expected(), parent_scope_demo::answer());\n}\n",
     );
     write_file(
         tmp.path(),
@@ -432,7 +432,7 @@ fn large_file_hints_count_only_production_lines_in_src() {
     write_file(tmp.path(), "src/big_prod.rs", &big_src);
 
     // Large files in tests/, benches/, and examples/ must all be ignored.
-    let mut big_test = String::from("#[test]\nfn integration_ok() {}\n");
+    let mut big_test = String::from("#![cfg(test)]\n#[test]\nfn integration_ok() {}\n");
     for idx in 0..520 {
         writeln!(big_test, "// integration filler {idx}").expect("write filler");
     }
@@ -524,7 +524,7 @@ bin-helper = { path = "../bin-helper" }
     write_file(
         root,
         "crates/async-in-tests-only/tests/integration.rs",
-        "async fn int_helper() -> u32 {\n    1\n}\n\n#[test]\nfn ok() {\n    let _fut = int_helper();\n}\n",
+        "#![cfg(test)]\nasync fn int_helper() -> u32 {\n    1\n}\n\n#[test]\nfn ok() {\n    let _fut = int_helper();\n}\n",
     );
 }
 
@@ -691,6 +691,42 @@ fn assert_crate_root_suppression_rejected(dir: &Path, rel_path: &str, content: &
 }
 
 #[test]
+fn an_integration_test_root_needs_a_plain_cfg_test_and_other_roots_do_not() {
+    let tmp = TempDir::new().expect("tempdir");
+    init_clean_single_crate(tmp.path(), "test_root_demo");
+    // An example is not compiled as a test, so the attribute would leave it empty.
+    write_file(tmp.path(), "benches/speed.rs", "fn main() {}\n");
+    write_file(tmp.path(), "examples/demo.rs", "fn main() {}\n");
+    let test_body = "\n#[test]\nfn runs() {}\n";
+
+    for (attributes, accepted) in [
+        ("", false),
+        ("#![cfg(unix)]\n", false),
+        // Clippy does not take a predicate that contains `test` for test code.
+        ("#![cfg(all(test, unix))]\n", false),
+        ("#![cfg(test)]\n", true),
+        ("#![cfg(test)]\n#![cfg(unix)]\n", true),
+    ] {
+        write_file(
+            tmp.path(),
+            "tests/integration/main.rs",
+            &format!("//! Tests.\n{attributes}{test_body}"),
+        );
+
+        let (passed, json) = check_json(tmp.path(), &["--quick"]);
+
+        assert_eq!(passed, accepted, "`{attributes}`: {json:#}");
+        let rules = diagnostic_rules(&json);
+        let expected: &[&str] = if accepted {
+            &[]
+        } else {
+            &["ast.ungated-test-root"]
+        };
+        assert_eq!(rules, expected, "`{attributes}`");
+    }
+}
+
+#[test]
 fn crate_root_suppression_allows_reasoned_disallowed_methods_expect_on_test_bench_example_roots() {
     let tmp = TempDir::new().expect("tempdir");
     write_file(
@@ -710,7 +746,7 @@ fn crate_root_suppression_allows_reasoned_disallowed_methods_expect_on_test_benc
         String::from_utf8_lossy(&init.stderr)
     );
 
-    let valid_test_root = "#![expect(clippy::disallowed_methods, reason = \"test harness uses blocking fs\")]\n\n#[test]\nfn reads_manifest() {\n    let _ = std::fs::metadata(\"Cargo.toml\");\n}\n";
+    let valid_test_root = "#![cfg(test)]\n#![expect(clippy::disallowed_methods, reason = \"test harness uses blocking fs\")]\n\n#[test]\nfn reads_manifest() {\n    let _ = std::fs::metadata(\"Cargo.toml\");\n}\n";
     write_file(tmp.path(), "tests/integration.rs", valid_test_root);
     write_file(
         tmp.path(),

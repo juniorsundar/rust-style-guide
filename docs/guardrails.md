@@ -120,7 +120,7 @@ No lint objects to discarding any other value with `let _ = expr;`. In productio
 - `disallowed-names = ["..", "misc", "temp", "tmp"]`
 - `allow-unwrap-in-tests = true`, `allow-expect-in-tests = true`, `allow-panic-in-tests = true`, `allow-print-in-tests = true`
 
-The `allow-*-in-tests` settings cover `unwrap`, `expect`, `panic!`, and printing in `#[cfg(test)]` code and `#[test]` functions. Clippy does not always count a helper function in an integration test target as test code, so [start the target's root with `#![cfg(test)]`](rules/testing.md#integration-tests-and-compile-speed). Lints such as `unreachable`, `dbg_macro`, `string_slice`, and `disallowed_methods` still apply to tests.
+The `allow-*-in-tests` settings cover `unwrap`, `expect`, `panic!`, and printing in `#[cfg(test)]` code and `#[test]` functions. Clippy recognizes only the plain `cfg(test)`. A module behind `#[cfg(all(test, unix))]` counts as production code, so write `#[cfg(test)]` and `#[cfg(unix)]` as two attributes. Clippy also does not always count a helper function in an integration test target as test code, so [start the target's root with `#![cfg(test)]`](rules/testing.md#integration-tests-and-compile-speed). Lints such as `unreachable`, `dbg_macro`, `string_slice`, and `disallowed_methods` still apply to tests.
 
 Placing `allow-print-in-tests = true` in the Universal Core root `clippy.toml` keeps `library`-only crates from needing a crate-local `clippy.toml`. Project-local additive `disallowed-methods` and `disallowed-names` declared in `Cargo.toml` metadata are merged into every generated `clippy.toml`.
 
@@ -146,6 +146,7 @@ All other options stay at `rustfmt` Edition defaults (100-column width, 4-space 
 | `source.ticket-numbered-name` | Ticket-numbered names such as `fix_1423.rs`, `issue-12`, or `1423.rs`. |
 | `source.mod-rs` | `mod.rs` files, including under `tests/`. Use `foo.rs` with a `foo/` directory. |
 | `ast.logic-free-parent` | Business logic in a parent module or library root. |
+| `ast.ungated-test-root` | An integration test root without a `#![cfg(test)]` of its own. |
 | `ast.parse-error` | A source file that `syn` cannot parse. |
 
 `ast.logic-free-parent` applies to production code in two places. One is any file that declares a child module in another file, unless that declaration is `#[cfg(test)]`. The other is a library root in a crate whose production targets compile more than one file. Such a file may hold only attributes, `mod name;` declarations, `use` and `pub use`, `extern crate`, doc comments, and `include!` of `OUT_DIR` output. Inline modules, type aliases, and macro definitions are rejected too, so give the file's tests their own file with `#[cfg(test)] mod tests;`. Binary roots and proc-macro roots are exempt. A child file that marks itself test-only with `#![cfg(test)]` still makes its parent a parent, so put the attribute on the `mod` declaration.

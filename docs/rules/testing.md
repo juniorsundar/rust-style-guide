@@ -158,7 +158,7 @@ mod orders;
 mod support;
 ```
 
-You **MUST** start `tests/integration/main.rs` with `#![cfg(test)]`. The attribute changes nothing in the build, because Cargo always compiles the target as a test. Clippy needs it to treat helper functions as test code. Without it, an `.unwrap()` or `.expect()` in a helper outside a `#[test]` function is rejected when the crate sits in a subdirectory of the workspace.
+You **MUST** start `tests/integration/main.rs` with `#![cfg(test)]` (enforced in [Deterministic guardrails](../guardrails.md#source-layout)). The attribute changes nothing in the build, because Cargo always compiles the target as a test. Clippy needs it to treat helper functions as test code. Without it, an `.unwrap()` or `.expect()` in a helper outside a `#[test]` function is rejected when the crate sits in a subdirectory of the workspace. Do not add it to a benchmark or an example, because an example is not compiled as a test and would lose its code.
 
 Mark shared helpers in `tests/integration/support.rs` as `pub(crate)` so `unreachable_pub` does not flag them. Cargo compiles this whole tree into one test binary while still letting you filter individual tests with `cargo test orders::`.
 
