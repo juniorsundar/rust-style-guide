@@ -332,6 +332,10 @@ fn ensure_package_rsg_table(doc: &mut DocumentMut) -> &mut Table {
     ensure_table(meta, "rust-style-guide", TableStyle::Explicit)
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a missing entry is inserted as a table on the lines above"
+)]
 fn ensure_table<'doc>(parent: &'doc mut Table, key: &str, style: TableStyle) -> &'doc mut Table {
     if !parent.contains_key(key) {
         let mut table = Table::new();

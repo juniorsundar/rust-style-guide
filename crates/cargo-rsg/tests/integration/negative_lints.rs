@@ -62,6 +62,10 @@ fn core_panics_silent_errors_and_slicing_rejected() {
             "unwrap_used",
             "pub fn f(x: Option<u32>) -> u32 { x.unwrap() }",
         ),
+        (
+            "expect_used",
+            "pub fn f(x: Option<u32>) -> u32 { x.expect(\"present\") }",
+        ),
         ("panic", "pub fn f() { panic!(\"boom\"); }"),
         ("todo", "pub fn f() { todo!(); }"),
         ("unimplemented", "pub fn f() { unimplemented!(); }"),

@@ -177,10 +177,12 @@ pub struct JobQueue {
 
 impl JobQueue {
     pub fn push(&self, job: Job) {
-        self.inner
-            .lock()
-            .expect("job queue lock poisoned")
-            .push(job);
+        #[expect(
+            clippy::expect_used,
+            reason = "a poisoned lock means another thread panicked mid-update"
+        )]
+        let mut jobs = self.inner.lock().expect("job queue lock poisoned");
+        jobs.push(job);
     }
 }
 ```

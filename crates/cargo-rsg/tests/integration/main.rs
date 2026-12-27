@@ -1,5 +1,7 @@
 //! Single consolidated offline integration test target for `cargo-rsg`.
 
+#![cfg(test)]
+
 mod check_ast_naming_audit;
 mod check_cfg_attr_ignore;
 mod check_cfg_attr_suppressions;

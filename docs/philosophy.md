@@ -22,7 +22,7 @@ Do not restate guarantees that `rustc` already enforces by default. Memory safet
 ### 1. Correctness
 
 1. Encode invariants in types. Use domain newtypes, closed enums, and lightweight typestates so invalid states cannot compile. Avoid primitive obsession and ambiguous boolean flags.
-2. Separate recoverable failure from programming bugs. Return typed `Result` values for external and caller-recoverable failures, and handle every error explicitly. Ban `.unwrap()`, `panic!()`, `todo!()`, `unimplemented!()`, and `unreachable!()` in production. Reserve `assert!`, `debug_assert!`, and `.expect("invariant")` for internal bugs that types cannot cheaply express.
+2. Separate recoverable failure from programming bugs. Return typed `Result` values for external and caller-recoverable failures, and handle every error explicitly. Ban `.unwrap()`, `.expect()`, `panic!()`, `todo!()`, `unimplemented!()`, and `unreachable!()` in production. Reserve `assert!` and `debug_assert!` for internal bugs that types cannot cheaply express, and give an `.expect("invariant")` that guards one a reasoned exception.
 3. Isolate compiler-blind boundaries. Confine `unsafe`, FFI, async cancellation, and lock boundaries behind small, safe wrappers with explicit `// SAFETY:` invariants and deterministic cleanup. Do not hold blocking locks across `.await` or starve async executors.
 
 ### 2. Clarity
@@ -47,7 +47,7 @@ Do not restate guarantees that `rustc` already enforces by default. Memory safet
 
 ### Panics and assertions
 
-Model invariants in types first, return `Result` for all fallible or external paths, and keep `.unwrap()`, `panic!()`, `todo!()`, `unimplemented!()`, and `unreachable!()` banned in production. Targeted `assert!`, `debug_assert!`, and `.expect("invariant")` remain permitted for internal programming bugs only. Per-function assertion quotas are left to specialized Domain Profiles.
+Model invariants in types first, return `Result` for all fallible or external paths, and keep `.unwrap()`, `.expect()`, `panic!()`, `todo!()`, `unimplemented!()`, and `unreachable!()` banned in production. Targeted `assert!` and `debug_assert!` remain permitted for internal programming bugs only. An `.expect("invariant")` that guards such a bug carries `#[expect(clippy::expect_used, reason = "...")]`, so the suppression audit lists every one. Per-function assertion quotas are left to specialized Domain Profiles.
 
 ### Structural bans and numeric limits
 

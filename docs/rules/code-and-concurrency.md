@@ -66,6 +66,10 @@ You **MUST NOT** hold a `std::sync::MutexGuard`, `std::sync::RwLock` guard, or `
 
 ```rust
 let snapshot = {
+    #[expect(
+        clippy::expect_used,
+        reason = "a poisoned lock means another thread panicked mid-update"
+    )]
     let state = shared.lock().expect("state lock poisoned");
     state.pending_count()
 };

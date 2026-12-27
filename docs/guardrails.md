@@ -60,6 +60,7 @@ Rustdoc is verified with `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-
 | Lint | Level | Purpose |
 | --- | --- | --- |
 | `clippy::unwrap_used` | `deny` | Bans `.unwrap()` in production (`allow-unwrap-in-tests = true`) |
+| `clippy::expect_used` | `deny` | Bans `.expect()` in production (`allow-expect-in-tests = true`). A real internal invariant takes a [reasoned exception](#reasoned-exceptions) |
 | `clippy::panic` | `deny` | Bans `panic!()` in production (`allow-panic-in-tests = true`, while `assert!` and `debug_assert!` remain permitted for internal bugs) |
 | `clippy::todo` | `deny` | Bans `todo!()` in production |
 | `clippy::unimplemented` | `deny` | Bans `unimplemented!()` in production |
@@ -105,6 +106,7 @@ No lint objects to discarding any other value with `let _ = expr;`. In productio
 
 ### Reasoned exceptions
 
+- `clippy::expect_used`. Where an `.expect("...")` guards an internal invariant that types cannot cheaply express, put `#[expect(clippy::expect_used, reason = "...")]` on the narrowest statement or item. Inside a function that returns `Result` or `Option`, `clippy::unwrap_in_result` reports the same call, so return an error there or name both lints.
 - `clippy::map_err_ignore`. At a user-facing error boundary that hides parser internals on purpose, keep `.map_err(|_| ...)` and put `#[expect(clippy::map_err_ignore, reason = "...")]` on the narrowest item.
 - `clippy::string_slice`. Use `.get(..)`, `.split_at_checked(..)`, `.split_once(..)`, or `.strip_prefix(..)`. None of them panics on an index inside a character. Where a slice is proven safe and reads better, use a reasoned `#[expect]`.
 - `clippy::wildcard_enum_match_arm`. A `match` on another crate's `#[non_exhaustive]` enum needs a wildcard arm to compile. Compare with `==` or `matches!` when you test for a few variants, or add a reasoned `#[expect]`. `Option` and `Result` are not affected.
@@ -118,7 +120,7 @@ No lint objects to discarding any other value with `let _ = expr;`. In productio
 - `disallowed-names = ["..", "misc", "temp", "tmp"]`
 - `allow-unwrap-in-tests = true`, `allow-expect-in-tests = true`, `allow-panic-in-tests = true`, `allow-print-in-tests = true`
 
-The `allow-*-in-tests` settings cover `unwrap`, `expect`, `panic!`, and printing in `#[cfg(test)]` modules, `#[test]` functions, and integration test crates. Lints such as `unreachable`, `dbg_macro`, `string_slice`, and `disallowed_methods` still apply to tests.
+The `allow-*-in-tests` settings cover `unwrap`, `expect`, `panic!`, and printing in `#[cfg(test)]` code and `#[test]` functions. Clippy does not always count a helper function in an integration test target as test code, so [start the target's root with `#![cfg(test)]`](rules/testing.md#integration-tests-and-compile-speed). Lints such as `unreachable`, `dbg_macro`, `string_slice`, and `disallowed_methods` still apply to tests.
 
 Placing `allow-print-in-tests = true` in the Universal Core root `clippy.toml` keeps `library`-only crates from needing a crate-local `clippy.toml`. Project-local additive `disallowed-methods` and `disallowed-names` declared in `Cargo.toml` metadata are merged into every generated `clippy.toml`.
 
@@ -297,7 +299,7 @@ Generated source files are exempt from style and suppression checks only when in
 
 ### Universal Core exclusions
 
-- `clippy::panic_in_result_fn` and `clippy::expect_used` are excluded because `panic_in_result_fn` flags `assert!` inside `Result`-returning functions, conflicting with our [Philosophy](philosophy.md) permitting targeted internal-invariant assertions (`assert!`, `debug_assert!`, `.expect("invariant")`). `clippy::unwrap_in_result` already flags `Result::unwrap`/`expect` inside `Result`-returning functions.
+- `clippy::panic_in_result_fn` is excluded because it flags `assert!` inside `Result`-returning functions, conflicting with our [Philosophy](philosophy.md) permitting targeted internal-invariant assertions (`assert!` and `debug_assert!`). `clippy::unwrap_in_result` already flags `Result::unwrap`/`expect` inside `Result`-returning functions.
 - `clippy::indexing_slicing` is excluded from the Universal Core to avoid noisy false positives on idiomatic slice indexing. It is left to the reserved [`high-assurance`](profiles.md#reserved-profiles) profile.
 - A Core-level `std::sync::mpsc::channel` ban is excluded because `disallowed-methods` fires inside `#[cfg(test)]` and mechanical `sync_channel(N)` replacement risks deadlocks in synchronous graphs. It is enforced in the `async` Domain Profile where it is both unbounded and executor-blocking.
 - Hard file-LOC caps, diff blast-radius hard fails, and per-crate suppression budgets are excluded because a numeric ceiling can be met without fixing the design.

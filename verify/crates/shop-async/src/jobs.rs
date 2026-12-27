@@ -17,6 +17,10 @@ pub struct JobSummary {
 /// Reads a counter under a mutex, drops the guard before awaiting, and returns the snapshot.
 pub async fn pending_snapshot(counter: &Mutex<u64>) -> u64 {
     let snapshot = {
+        #[expect(
+            clippy::expect_used,
+            reason = "a poisoned counter means another thread panicked while holding it"
+        )]
         let guard = counter.lock().expect("counter mutex poisoned");
         *guard
     };

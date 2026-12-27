@@ -66,9 +66,21 @@ You **MUST NOT** discard through `.ok()`. `clippy::unused_result_ok` rejects `re
 
 Production panic bans are enforced automatically (see [Deterministic guardrails](../guardrails.md)), while `#[cfg(test)]` and `tests/` remain exempt for `.unwrap()`, `.expect()`, and `panic!()`.
 
-- **MUST NOT** call `.unwrap()`, `panic!()`, `todo!()`, `unimplemented!()`, or `unreachable!()` in production code.
+- **MUST NOT** call `.unwrap()`, `.expect()`, `panic!()`, `todo!()`, `unimplemented!()`, or `unreachable!()` in production code.
 - **SHOULD** propagate fallible operations with `?`, `.ok_or(...)`, or pattern matching.
-- **SHOULD** reserve `assert!`, `debug_assert!`, and `.expect("invariant")` for internal programming bugs that types cannot cheaply express. State the exact invariant in the message (for example `.expect("regex literal is verified at compile time")`).
+- **SHOULD** reserve `assert!` and `debug_assert!` for internal programming bugs that types cannot cheaply express.
+- **MUST** give an `.expect("invariant")` that guards such a bug a `#[expect(clippy::expect_used, reason = "...")]` on the narrowest statement or item (enforced in [Deterministic guardrails](../guardrails.md#reasoned-exceptions)). State the exact invariant in the message.
 - **SHOULD** use `.get(index)` for dynamic indexing when bounds are not guaranteed.
+
+```rust
+pub fn pending_count(jobs: &std::sync::Mutex<Vec<Job>>) -> usize {
+    #[expect(
+        clippy::expect_used,
+        reason = "a poisoned lock means another thread panicked mid-update"
+    )]
+    let jobs = jobs.lock().expect("job lock poisoned");
+    jobs.len()
+}
+```
 
 `clippy::unreachable` has no test exemption in Clippy. Inside tests, use `panic!("...")` or `assert!` when a branch should fail the test. Returning `Result<(), Box<dyn std::error::Error>>` from fallible tests often produces cleaner failures with `?`.
