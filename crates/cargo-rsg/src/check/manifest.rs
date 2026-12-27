@@ -104,7 +104,9 @@ pub(crate) fn check_manifests(
 
 fn load_resolved_metadata(manifest_or_dir: &Path) -> Result<ResolvedMetadata, CheckError> {
     let mut cmd = Command::new("cargo");
-    cmd.args(["metadata", "--format-version", "1"]);
+    // Without `--all-features` the resolve graph leaves out optional dependencies that no
+    // default feature enables, and the rules that read it would skip them.
+    cmd.args(["metadata", "--format-version", "1", "--all-features"]);
 
     if manifest_or_dir.is_file() {
         cmd.arg("--manifest-path").arg(manifest_or_dir);

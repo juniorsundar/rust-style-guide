@@ -348,6 +348,29 @@ fn detects_manifest_invariants_test_targets_default_features_and_dep_depth() {
 }
 
 #[test]
+fn default_features_check_covers_optional_dependencies() {
+    let dir = tempdir().expect("tempdir");
+    setup_clean_workspace(dir.path());
+
+    // No default feature of `core-lib` enables the dependency.
+    let optional_member = read_file(dir.path(), "crates/core-lib/Cargo.toml").replace(
+        "dep-with-default = { path = \"../../vendor/dep-with-default\", default-features = false }",
+        "dep-with-default = { path = \"../../vendor/dep-with-default\", optional = true }",
+    );
+    write_file(dir.path(), "crates/core-lib/Cargo.toml", &optional_member);
+
+    let (passed, json) = check_json(dir.path());
+    assert!(!passed);
+    let rules = rule_ids(&json);
+    assert!(
+        rules
+            .iter()
+            .any(|rule| rule == "manifest.default-features-enabled"),
+        "expected `manifest.default-features-enabled` in {rules:?}"
+    );
+}
+
+#[test]
 fn enforces_max_three_workspace_dependency_hops() {
     let dir = tempdir().expect("tempdir");
 
