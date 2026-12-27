@@ -72,7 +72,7 @@ pub fn next_value(queue: &mut Vec<u32>) -> impl Future<Output = Option<u32>> {
 #### Async guardrails
 
 - Crate-root `deny` lint `clippy::large_futures` applies to both `lib` and `bin` roots in mixed `lib`+`bin` packages (escalated from Universal Core `warn` to `deny`).
-- A merged crate-local `clippy.toml` adds `disallowed-methods` entries banning blocking standard-library calls on async executors (`std::thread::sleep`, the `std::net` connect and bind calls, and the common `std::fs` functions) and unbounded channels across `std::sync::mpsc::channel` and common async runtimes (`tokio`, `futures`, `async_channel`). Runtime-specific paths use `allow-invalid = true` so Clippy accepts them in crates that use another executor.
+- A merged crate-local `clippy.toml` adds `disallowed-methods` entries banning blocking standard-library calls on async executors (`std::thread::sleep`, the `std::net` connect and bind calls, the common `std::fs` functions, and the `Path` methods that wrap them) and unbounded channels across `std::sync::mpsc::channel` and common async runtimes (`tokio`, `futures`, `async_channel`). Runtime-specific paths use `allow-invalid = true` so Clippy accepts them in crates that use another executor.
 
 #### Blocking calls in tests
 
