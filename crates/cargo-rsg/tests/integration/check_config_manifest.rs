@@ -99,7 +99,7 @@ profiles = ["library"]
     write_file(
         root,
         "crates/core-lib/tests/integration.rs",
-        "#[test]\nfn smoke() {\n    assert_eq!(core_lib::answer(), 42);\n}\n",
+        "#![cfg(test)]\n#[test]\nfn smoke() {\n    assert_eq!(core_lib::answer(), 42);\n}\n",
     );
 
     write_file(

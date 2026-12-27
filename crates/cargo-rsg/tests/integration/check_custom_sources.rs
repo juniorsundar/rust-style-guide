@@ -166,7 +166,7 @@ fn write_path_attr_fixture(root: &Path) {
     write_file(
         root,
         "crates/prod_path/tests/integration.rs",
-        "#[path = \"../extra/prod_mod.rs\"]\nmod prod_mod_reused;\n\n#[test]\nfn smoke() {}\n",
+        "#![cfg(test)]\n#[path = \"../extra/prod_mod.rs\"]\nmod prod_mod_reused;\n\n#[test]\nfn smoke() {}\n",
     );
 
     // Crate 2: `#[path]` loads a file outside `src/` ONLY under `#[cfg(test)]`.
@@ -280,7 +280,7 @@ path = "custom_examples/demo.rs"
     write_file(
         tmp.path(),
         "custom_tests/suite.rs",
-        "mod harness;\n\n#[expect(dead_code, reason = \"test fixture\")]\nasync fn suite_async() {\n    core::future::ready(()).await;\n}\n\n#[test]\nfn runs() {\n    let _ = harness::value;\n}\n",
+        "#![cfg(test)]\nmod harness;\n\n#[expect(dead_code, reason = \"test fixture\")]\nasync fn suite_async() {\n    core::future::ready(()).await;\n}\n\n#[test]\nfn runs() {\n    let _ = harness::value;\n}\n",
     );
     write_file(
         tmp.path(),
@@ -472,7 +472,7 @@ path = "custom_tests/suite.rs"
     write_file(
         root,
         "crates/active/custom_tests/suite.rs",
-        "#[expect(unreachable_pub, reason = \"reused module re-included in test\")]\n#[path = \"../lib/reused.rs\"]\nmod reused_again;\n\n#[test]\nfn checks_reused() {\n    assert_eq!(reused_again::reused_val(), 2);\n}\n",
+        "#![cfg(test)]\n#[expect(unreachable_pub, reason = \"reused module re-included in test\")]\n#[path = \"../lib/reused.rs\"]\nmod reused_again;\n\n#[test]\nfn checks_reused() {\n    assert_eq!(reused_again::reused_val(), 2);\n}\n",
     );
 
     // Exempt crate with custom lib root, banned naming, async fn, and test-only `#[path]`.
@@ -627,7 +627,7 @@ fn write_prod_in_test_dirs_fixture(root: &Path) {
     write_file(
         root,
         "crates/reused_in_tests/tests/suite.rs",
-        "mod reused;\n\n#[test]\nfn checks() {\n    let _ = reused::reused_async;\n}\n",
+        "#![cfg(test)]\nmod reused;\n\n#[test]\nfn checks() {\n    let _ = reused::reused_async;\n}\n",
     );
 }
 
@@ -704,7 +704,7 @@ fn ordinary_integration_test_tree_remains_test_code() {
     write_file(
         tmp.path(),
         "tests/integration/main.rs",
-        "mod support_mod;\n\n#[expect(dead_code, reason = \"test fixture\")]\nasync fn main_async() {\n    core::future::ready(()).await;\n}\n\n#[test]\nfn runs() {\n    let _ = support_mod::helper;\n}\n",
+        "#![cfg(test)]\nmod support_mod;\n\n#[expect(dead_code, reason = \"test fixture\")]\nasync fn main_async() {\n    core::future::ready(()).await;\n}\n\n#[test]\nfn runs() {\n    let _ = support_mod::helper;\n}\n",
     );
     write_file(
         tmp.path(),
@@ -804,4 +804,10 @@ fn raw_path_attribute_and_production_use_of_a_test_root_do_not_escape() {
             diagnostics(&json)
         );
     }
+    // The attribute would take the file away from the production build.
+    assert!(
+        !has_diag(&json, "ast.ungated-test-root", "tests/integration.rs"),
+        "diagnostics: {:?}",
+        diagnostics(&json)
+    );
 }

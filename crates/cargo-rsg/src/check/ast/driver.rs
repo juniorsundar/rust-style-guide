@@ -14,6 +14,7 @@ use crate::check::ast::structure::{
 };
 use crate::check::ast::suppressions::check_crate_root_suppressions;
 use crate::check::ast::test_branch::TestArms;
+use crate::check::ast::test_root::check_test_root;
 use crate::check::ast::visitor::{AstVisitor, ProdRuleScope};
 use crate::check::source::SourceFileEntry;
 use crate::check::types::{CheckError, Diagnostic, LargeFileHint, Severity, SuppressionAudit};
@@ -134,6 +135,7 @@ fn check_source_file(
 
     check_logic_free_parent(entry, &syntax, diagnostics);
     check_crate_root_suppressions(entry, &syntax, diagnostics);
+    check_test_root(entry, &syntax, diagnostics);
 
     let enforce_prod_rules = !entry.is_test_tree && !entry.prod_crates.is_empty();
     let enforce_no_dyn = enforce_prod_rules

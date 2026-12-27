@@ -69,7 +69,10 @@ pub(super) fn check_crate_root_suppressions(
 
 fn is_allowed_test_root_suppression(entry: &SourceFileEntry, sup: &ParsedSuppression) -> bool {
     entry.is_test_tree
-        && entry.target_root == TargetRootKind::TestBenchExample
+        && matches!(
+            entry.target_root,
+            TargetRootKind::Test | TargetRootKind::BenchExample
+        )
         && sup.kind == SuppressionKind::Expect
         && sup.lints.len() == 1
         && sup.lints[0] == "clippy::disallowed_methods"
