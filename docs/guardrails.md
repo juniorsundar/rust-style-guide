@@ -50,9 +50,9 @@ Rustdoc is verified with `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-
 | `clippy::all` | `warn` (`priority = -1`) | Core correctness and style baseline |
 | `clippy::pedantic` | `warn` (`priority = -1`) | Refactoring and clarity baseline |
 | `clippy::module_name_repetitions` | `allow` | Avoids fighting domain-specific type names |
-| `clippy::missing_errors_doc` | `allow` | Prevents boilerplate doc debt on obvious `Result` APIs |
-| `clippy::missing_panics_doc` | `allow` | Prevents boilerplate doc debt |
-| `clippy::doc_markdown` | `allow` | Avoids noisy backtick churn in prose |
+| `clippy::missing_errors_doc` | `allow` | Avoids boilerplate docs on obvious `Result` APIs |
+| `clippy::missing_panics_doc` | `allow` | Avoids boilerplate docs |
+| `clippy::doc_markdown` | `allow` | Avoids edits that only add backticks to prose |
 | `clippy::must_use_candidate` | `allow` | Avoids blanket `#[must_use]` noise on every getter |
 
 ### Production panic, debug, and error-swallowing bans
@@ -306,4 +306,4 @@ Generated source files are exempt from style and suppression checks only when in
 - Hard file-LOC caps, diff blast-radius hard fails, and per-crate suppression budgets are excluded because a numeric ceiling can be met without fixing the design.
 - `clippy::let_underscore_must_use` is excluded because Clippy's own help for `unused_result_ok` recommends `let _ =`, which that lint would reject. `cargo-rsg` [requires a comment on the discard](#discards-and-test-branches) instead.
 - `..Default::default()`, raw `*_id` fields, `Deref` on newtypes, and `"x".into()` stay [Judgment Rules](rules/naming-and-types.md), because a syntax check without type information would report too many false positives.
-- The baseline sets nothing under `[workspace.lints.cargo]`. `cargo-rsg` checks workspace lint inheritance itself, and unused dependencies are not gated. `cargo-machete` is available as an optional CI advisory.
+- The baseline sets nothing under `[workspace.lints.cargo]`. `cargo-rsg` checks workspace lint inheritance itself, and unused dependencies do not fail the check. `cargo-machete` is available as an optional CI advisory.

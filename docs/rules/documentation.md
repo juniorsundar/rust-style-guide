@@ -4,7 +4,7 @@ Back to [README](../../README.md) Â· [Agent contract](../../agent-contract.md) Â
 
 ## Comment policy
 
-Treat every comment and doc block as code you have to maintain. Each change or bug fix can make nearby prose wrong, and stale prose misleads readers faster than missing prose.
+Treat every comment and doc block as code you have to maintain. Each change or bug fix can make nearby prose wrong, and a wrong comment misleads readers more than a missing one.
 
 Write clear types, module names, and function names first. Add a comment only when the code cannot express the information on its own. Use it to explain why the code is the way it is, because the code already shows what it does.
 
@@ -40,7 +40,7 @@ You **SHOULD** keep comments to two or three sentences. If you need a longer exp
 Avoid comments that tell the reader nothing new, because they still have to be maintained.
 
 - Restating type names, field names, or signatures (`/// Maximum retry attempts.` above `pub max_attempts: u32`).
-- Narrating code step by step. Trust the reader to read Rust.
+- Narrating code step by step. The reader can read Rust.
 - Decorative section-divider comments (`// --- Helpers ---`). Split into modules or helper functions when a file needs structure.
 - Prose module lists inside `src/lib.rs`. The `mod` declarations already list the modules and cannot go out of sync.
 
@@ -56,15 +56,15 @@ Mark temporary or unfinished code directly in the comment along with the conditi
 // shortcut: load the full table into memory until record count exceeds 10k.
 ```
 
-Link external sources when they save a real search.
+Link an external source when it saves the reader a search.
 
 - Link the original source when code is adapted or copied.
 - Link an RFC, protocol spec, or hardware reference when the code implements a non-obvious rule.
-- Link the issue where a design decision was made. Avoid linking internal ADRs or wiki pages that move independently of the code and rot.
+- Link the issue where a design decision was made. Avoid linking internal ADRs or wiki pages that change separately from the code and go out of date.
 
 ## Doc comments (`//!` and `///`)
 
-Apply the same anti-debt rule to rustdoc comments.
+The comment policy also applies to rustdoc comments.
 
 - Add a one-line `//!` crate or module summary only when the crate or module name alone does not explain its role. Skip boilerplate headers on self-explanatory files.
 - In internal crates and applications, document only items whose contract, invariants, or edge cases are not obvious from the signature and typed error enum.
