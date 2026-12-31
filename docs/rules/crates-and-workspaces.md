@@ -18,6 +18,7 @@ You **MUST** introduce a new crate only when at least one of these observable co
 | Already shared across two or more targets | Two or more binaries or deployable packages in the workspace already need the same code. |
 | Independent release or publish cycle | The code ships on crates.io or an internal registry on its own version line. |
 | Measured compile bottleneck | `cargo build --timings` confirms a heavy, slow-changing subsystem dominates incremental rebuilds. |
+| Async I/O beside synchronous code | Async I/O would otherwise force the [`async` profile](../profiles.md#crates-that-need-async) onto a synchronous crate. One consumer is enough. |
 
 When you create a proc-macro crate, keep it as a thin shim that delegates to helpers, so that edits to the macro crate and its caller are small.
 
