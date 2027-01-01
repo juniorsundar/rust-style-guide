@@ -57,7 +57,7 @@ A non-exempt crate whose production code contains an `async fn` or an `async` bl
 
 The one exception is an internal test-support crate, recognised from the workspace's own manifests. It sets `publish = false`, has no binary target, and at least one other member depends on it, all of them through `[dev-dependencies]` only.
 
-Keep synchronous logic in crates without the profile, and put async I/O in its own crate around that core. A synchronous crate that only needs a `std::future::poll_fn` adapter returns `impl Future` from a plain function, so it has no `async fn` or `async` block.
+Keep synchronous logic in crates without the profile, and put async I/O in its own crate around that core, which the [crate split criteria](rules/crates-and-workspaces.md#crate-split-criteria) allow. A synchronous crate that only needs a `std::future::poll_fn` adapter returns `impl Future` from a plain function, so it has no `async fn` or `async` block.
 
 ```rust
 use std::future::poll_fn;
